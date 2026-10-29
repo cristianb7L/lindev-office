@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { ContentItem, Campaign } from "@/lib/marketing-storage";
+import { rowFormatLabel } from "@/lib/creative-engine/bridge";
 
 interface EditorialCalendarProps {
   contents: ContentItem[];
@@ -186,15 +187,15 @@ export default function EditorialCalendar({
                       title={`${content.title} (${content.status})`}
                     >
                       <span className="font-semibold block truncate">
-                        {content.title}
+                        {content.designId ? "◆ " : ""}{content.title}
                       </span>
-                      <span className="text-[9px] opacity-75">5 Slides</span>
+                      <span className="text-[9px] opacity-75">{rowFormatLabel(content.format)}</span>
                     </div>
                   ))}
                 </div>
 
                 <div className="text-[9px] text-[#71719c] font-mono text-right">
-                  {dayContents.length > 0 ? `${dayContents.length} post` : ""}
+                  {dayContents.length > 0 ? `${dayContents.length} pieza${dayContents.length > 1 ? "s" : ""}` : ""}
                 </div>
               </div>
             );

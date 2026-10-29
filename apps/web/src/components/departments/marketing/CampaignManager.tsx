@@ -13,17 +13,19 @@ import {
   Layers,
   Sparkles,
 } from "lucide-react";
-import type { Campaign, CampaignStatus } from "@/lib/marketing-storage";
+import type { Campaign, CampaignStatus, ContentItem } from "@/lib/marketing-storage";
 import { saveCampaign, deleteCampaign } from "@/lib/marketing-storage";
 
 interface CampaignManagerProps {
   campaigns: Campaign[];
+  contents: ContentItem[];
   onRefresh: () => void;
   onSelectCampaignForNewContent?: (campaignId: string) => void;
 }
 
 export default function CampaignManager({
   campaigns,
+  contents,
   onRefresh,
   onSelectCampaignForNewContent,
 }: CampaignManagerProps) {
@@ -145,7 +147,10 @@ export default function CampaignManager({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {campaigns.map((camp) => (
+          {campaigns.map((camp) => {
+            const pieces = contents.filter((item) => item.campaignId === camp.id);
+            const linkedDesigns = pieces.filter((item) => item.designId).length;
+            return (
             <div
               key={camp.id}
               className="rounded-xl border border-[#252552] bg-[#101026]/80 p-5 space-y-4 flex flex-col justify-between hover:border-[#7B2FFF]/50 transition-all"
@@ -201,13 +206,17 @@ export default function CampaignManager({
                   <button
                     onClick={() => onSelectCampaignForNewContent(camp.id)}
                     className="text-[#00C2FF] hover:underline"
+                    title="Crear un diseño en Creative Engine vinculado a esta campaña"
                   >
-                    + Contenido
+                    {pieces.length > 0
+                      ? `${pieces.length} pieza${pieces.length > 1 ? "s" : ""} (${linkedDesigns} con diseño)`
+                      : "+ Diseño"}
                   </button>
                 )}
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

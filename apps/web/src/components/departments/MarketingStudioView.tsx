@@ -38,6 +38,9 @@ export default function MarketingStudioView() {
   // Design loaded from the Library to continue editing in Creative Engine
   const [pendingDesign, setPendingDesign] = useState<CreativeDesignRecord | null>(null);
 
+  // Brief preset (campaign/schedule) waiting for the next Creative Engine design
+  const [creativeBrief, setCreativeBrief] = useState<{ campaignId?: string; scheduledDate?: string } | null>(null);
+
   // Load real data from storage on mount
   const refreshData = () => {
     setContents(getContents());
@@ -185,7 +188,7 @@ export default function MarketingStudioView() {
 
       {/* Tab Contents */}
       <div hidden={activeTab !== "creative"}>
-        <CreativeStudio active={activeTab === "creative"} campaigns={campaigns} pendingDesign={pendingDesign} onSendToLibrary={handleSendToLibrary} onDesignSaved={handleDesignSaved} />
+        <CreativeStudio active={activeTab === "creative"} campaigns={campaigns} initialBrief={creativeBrief} pendingDesign={pendingDesign} onSendToLibrary={handleSendToLibrary} onDesignSaved={handleDesignSaved} />
       </div>
       {activeTab === "library" && (
         <ContentLibrary
@@ -207,8 +210,13 @@ export default function MarketingStudioView() {
       {activeTab === "campaigns" && (
         <CampaignManager
           campaigns={campaigns}
+          contents={contents}
           onRefresh={refreshData}
-          onSelectCampaignForNewContent={(campId) => handleStartNewCarousel(undefined, campId)}
+          onSelectCampaignForNewContent={(campId) => {
+            setPendingDesign(null);
+            setCreativeBrief({ campaignId: campId });
+            setActiveTab("creative");
+          }}
         />
       )}
 
