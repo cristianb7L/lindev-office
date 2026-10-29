@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { memo, useEffect, useId, useMemo, useState } from "react";
 import {
   Search,
   Filter,
@@ -12,10 +12,16 @@ import {
   Check,
   Calendar,
   Plus,
+  Sparkles,
 } from "lucide-react";
 import type { ContentItem, ContentStatus } from "@/lib/marketing-storage";
 import { deleteContent, saveContent, sanitizeNoHashtags } from "@/lib/marketing-storage";
 import { downloadCarouselZip } from "@/lib/carousel-exporter";
+import { getCreativeDesigns } from "@/lib/creative-engine/storage";
+import { downloadCreativeZip } from "@/lib/creative-engine/exporter";
+import { getLinkedDesign, rowFormatLabel } from "@/lib/creative-engine/bridge";
+import { renderCreativeSvg } from "@/lib/creative-engine/renderers";
+import type { CreativeDesignRecord } from "@/lib/creative-engine/types";
 
 interface ContentLibraryProps {
   contents: ContentItem[];
@@ -23,6 +29,26 @@ interface ContentLibraryProps {
   onCreateNew: () => void;
   onRefresh: () => void;
 }
+
+/**
+ * Miniatura del diseño vinculado, generada por el mismo renderizador SVG del
+ * editor (escape garantizado por `escapeMarkup`). Si el diseño fue eliminado
+ * se muestra un estado de respaldo, nunca una referencia inválida.
+ */
+const DesignArtwork = memo(function DesignArtwork({ design }: { design: CreativeDesignRecord }) {
+  const id = useId();
+  const svg = useMemo(() => {
+    try { return renderCreativeSvg(design, { slide: 0, idPrefix: id }); } catch { return ""; }
+  }, [design, id]);
+  if (!svg) {
+    return (
+      <div className="flex aspect-[4/5] items-center justify-center rounded-lg border border-dashed border-[#252552] bg-[#0E0E22] p-4 text-center text-[10px] font-mono text-[#71719c]">
+        Diseño no disponible
+      </div>
+    );
+  }
+  return <div className="overflow-hidden rounded-lg border border-[#252552]" dangerouslySetInnerHTML={{ __html: svg }} />;
+});
 
 export default function ContentLibrary({
   contents,
@@ -33,6 +59,12 @@ export default function ContentLibrary({
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"Todos" | ContentStatus>("Todos");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [designs, setDesigns] = useState<CreativeDesignRecord[]>([]);
+
+  useEffect(() => { setDesigns(getCreativeDesigns()); }, []);
+
+  const linkedDesignOf = (item: ContentItem): CreativeDesignRecord | null =>
+    item.designId ? designs.find((design) => design.id === item.designId) ?? null : null;
 
   const filtered = contents.filter((item) => {
     const matchesStatus = statusFilter === "Todos" || item.status === statusFilter;
@@ -64,7 +96,9 @@ export default function ContentLibrary({
 
   const handleDownload = async (item: ContentItem) => {
     try {
-      await downloadCarouselZip(item);
+      const linked = getLinkedDesign(item.designId);
+      if (linked) await downloadCreativeZip(linked);
+      else await downloadCarouselZip(item);
     } catch (err) {
       console.error("Failed to download zip:", err);
       alert("Error al descargar el paquete ZIP.");
@@ -92,6 +126,8 @@ export default function ContentLibrary({
       id: undefined,
       title: `${item.title} (Copia)`,
       status: "Borrador",
+      // Las copias se desvinculan del diseño para editarlas de forma independiente.
+      ...(item.designId ? { designId: undefined } : {}),
     });
     onRefresh();
   };
@@ -180,7 +216,9 @@ export default function ContentLibrary({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filtered.map((item) => (
+          {filtered.map((item) => {
+            const linked = linkedDesignOf(item);
+            return (
             <div
               key={item.id}
               className="rounded-xl border border-[#252552] bg-[#101026]/80 p-5 space-y-4 flex flex-col justify-between hover:border-[#00C2FF]/40 transition-all group"
@@ -202,11 +240,26 @@ export default function ContentLibrary({
                   </select>
 
                   <span className="text-[10px] font-mono text-[#71719c]">
-                    {item.slides ? `${item.slides.length} SLIDES (4:5)` : "PIEZA CREATIVA"}
+                    {linked
+                      ? `${rowFormatLabel(item.format).toUpperCase()} · DISEÑO`
+                      : item.slides
+                      ? `${item.slides.length} SLIDES (4:5)`
+                      : "PIEZA CREATIVA"}
                   </span>
                 </div>
 
-                <h3 className="text-sm font-medium text-white group-hover:text-[#00C2FF] transition-colors line-clamp-2">
+                {/* Live artwork for Creative Engine-linked pieces */}
+                {linked && <DesignArtwork design={linked} />}
+
+                {/* Removed-design placeholder: content stays manageable */}
+                {item.designId && !linked && !item.slides && (
+                  <div className="flex aspect-[4/5] items-center justify-center rounded-lg border border-dashed border-[#252552] bg-[#0E0E22] p-4 text-center text-[10px] font-mono text-[#71719c]">
+                    Diseño no disponible en este navegador
+                  </div>
+                )}
+
+                <h3 className="text-sm font-medium text-white group-hover:text-[#00C2FF] transition-colors line-clamp-2 flex items-start gap-1.5">
+                  {linked && <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#00C2FF]" aria-label="Pieza de Creative Engine" />}
                   {item.title}
                 </h3>
 
@@ -244,7 +297,7 @@ export default function ContentLibrary({
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#00C2FF]/40 bg-[#00C2FF]/10 text-white text-xs hover:bg-[#00C2FF]/20 transition-colors"
                   >
                     <Edit2 className="w-3 h-3 text-[#00C2FF]" />
-                    <span>Editar</span>
+                    <span>{linked ? "Editar diseño" : "Editar"}</span>
                   </button>
 
                   <button
@@ -262,18 +315,20 @@ export default function ContentLibrary({
                   <button
                     onClick={() => handleDownload(item)}
                     className="p-1.5 rounded-lg border border-[#252552] text-[#a5a5cf] hover:text-white"
-                    title="Descargar ZIP con HTML y assets"
+                    title={linked ? "Descargar ZIP con PNG y SVG del diseño" : "Descargar ZIP con HTML y assets"}
                   >
                     <Download className="w-3.5 h-3.5 text-[#00C2FF]" />
                   </button>
 
-                  <button
-                    onClick={() => handleDuplicate(item)}
-                    className="p-1.5 rounded-lg border border-[#252552] text-[#a5a5cf] hover:text-white"
-                    title="Duplicar Carrusel"
-                  >
-                    <Layers className="w-3.5 h-3.5" />
-                  </button>
+                  {!linked && (
+                    <button
+                      onClick={() => handleDuplicate(item)}
+                      className="p-1.5 rounded-lg border border-[#252552] text-[#a5a5cf] hover:text-white"
+                      title="Duplicar Carrusel"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                    </button>
+                  )}
 
                   <button
                     onClick={() => handleDelete(item.id)}
@@ -285,7 +340,8 @@ export default function ContentLibrary({
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

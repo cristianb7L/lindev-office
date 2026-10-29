@@ -22,6 +22,8 @@ import {
   type ContentItem,
   type Campaign,
 } from "@/lib/marketing-storage";
+import { contentItemToDesign, designFieldsForLinkedItem } from "@/lib/creative-engine/bridge";
+import type { CreativeDesignRecord } from "@/lib/creative-engine/types";
 
 type MarketingTab = "creative" | "library" | "editor" | "campaigns" | "calendar";
 
@@ -32,6 +34,9 @@ export default function MarketingStudioView() {
 
   // Selected content for editor
   const [editingContent, setEditingContent] = useState<ContentItem | null>(null);
+
+  // Design loaded from the Library to continue editing in Creative Engine
+  const [pendingDesign, setPendingDesign] = useState<CreativeDesignRecord | null>(null);
 
   // Load real data from storage on mount
   const refreshData = () => {
@@ -63,8 +68,21 @@ export default function MarketingStudioView() {
   };
 
   const handleSelectContentForEdit = (item: ContentItem) => {
+    // Piezas vinculadas a Creative Engine vuelven al estudio; conservan su diseño.
+    if (item.designId) {
+      setPendingDesign(contentItemToDesign(item));
+      setActiveTab("creative");
+      return;
+    }
     setEditingContent(item);
     setActiveTab("editor");
+  };
+
+  const handleDesignSaved = (design: CreativeDesignRecord) => {
+    // Proyecta título, estado, caption y slides del diseño en sus filas vinculadas.
+    const linked = getContents().filter((item) => item.designId === design.id);
+    for (const item of linked) saveContent({ ...item, ...designFieldsForLinkedItem(design) });
+    if (linked.length > 0) refreshData();
   };
 
   const handleSaveFromEditor = (updated: ContentItem) => {
@@ -167,7 +185,7 @@ export default function MarketingStudioView() {
 
       {/* Tab Contents */}
       <div hidden={activeTab !== "creative"}>
-        <CreativeStudio active={activeTab === "creative"} campaigns={campaigns} onSendToLibrary={handleSendToLibrary} />
+        <CreativeStudio active={activeTab === "creative"} campaigns={campaigns} pendingDesign={pendingDesign} onSendToLibrary={handleSendToLibrary} onDesignSaved={handleDesignSaved} />
       </div>
       {activeTab === "library" && (
         <ContentLibrary
