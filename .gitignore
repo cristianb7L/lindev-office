@@ -1,4 +1,7 @@
 apps/web/.next
+node_modules/
+.DS_Store
+*.DS_Store
 apps/web/public/Office Tileset
 docs/CLAUDE_MULTI_AGENT_ORCHESTRATION_SKILL.md
 docs/Claude_Remote_Arcade_Full_Guide.md

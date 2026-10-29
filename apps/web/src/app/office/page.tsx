@@ -58,6 +58,16 @@ const ProjectBar = dynamic(() => import("@/components/office/ui/ProjectBar"), { 
 const NewProjectModal = dynamic(() => import("@/components/office/ui/NewProjectModal"), { ssr: false });
 const AblyLoader = dynamic(() => import("@/hooks/useAblyLoader"), { ssr: false });
 
+// LinDev Office Shell & Departments
+import type { DepartmentKey } from "@/components/layout/LinDevShell";
+const LinDevShell = dynamic(() => import("@/components/layout/LinDevShell"), { ssr: false });
+const DashboardView = dynamic(() => import("@/components/departments/DashboardView"), { ssr: false });
+const MarketingStudioView = dynamic(() => import("@/components/departments/MarketingStudioView"), { ssr: false });
+const SocialMediaView = dynamic(() => import("@/components/departments/SocialMediaView"), { ssr: false });
+const SalesCenterView = dynamic(() => import("@/components/departments/SalesCenterView"), { ssr: false });
+const ProjectsView = dynamic(() => import("@/components/departments/ProjectsView"), { ssr: false });
+const AnalyticsView = dynamic(() => import("@/components/departments/AnalyticsView"), { ssr: false });
+
 /** Sentinel that triggers loadMore when scrolled into view */
 function LoadMoreSentinel({ onLoadMore }: { onLoadMore: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -236,15 +246,30 @@ export default function OfficePage() {
   const panRef = useRef({ x: 0, y: 0 });
   const [assetsReady, setAssetsReady] = useState(false);
 
+  // ── Active Department (LinDev Office) ──
+  const [currentDepartment, setCurrentDepartment] = useState<DepartmentKey>("dashboard");
+  useEffect(() => {
+    const savedDept = localStorage.getItem("lindev-active-department") as DepartmentKey | null;
+    if (savedDept && ["dashboard", "office", "marketing", "social", "sales", "projects", "analytics"].includes(savedDept)) {
+      setCurrentDepartment(savedDept);
+    }
+  }, []);
+  const handleDepartmentChange = useCallback((dept: DepartmentKey) => {
+    setCurrentDepartment(dept);
+    localStorage.setItem("lindev-active-department", dept);
+  }, []);
+
   // ── Theme ──
   // Always start with default to avoid SSR/client hydration mismatch,
   // then restore saved theme in useEffect (client-only).
-  const [termTheme, setTermTheme] = useState("studio");
+  const [termTheme, setTermTheme] = useState("lindev");
   applyTermTheme(termTheme);
   useEffect(() => {
     const saved = localStorage.getItem("open-office-theme");
     if (saved && TERM_THEMES[saved]) {
       setTermTheme(saved);
+    } else {
+      setTermTheme("lindev");
     }
   }, []);
   useEffect(() => {
@@ -1240,8 +1265,32 @@ export default function OfficePage() {
 
   const isChatExpanded = chatOpen && selectedAgent !== null;
 
-  return (
-    <div style={{ height: "100vh", width: "100vw", position: "relative", overflow: "hidden", display: "flex", backgroundColor: TERM_BG }}>
+  let departmentContent: React.ReactNode = null;
+  switch (currentDepartment) {
+    case "dashboard":
+      departmentContent = <DashboardView onNavigate={(dept) => handleDepartmentChange(dept as DepartmentKey)} />;
+      break;
+    case "marketing":
+      departmentContent = <MarketingStudioView />;
+      break;
+    case "social":
+      departmentContent = <SocialMediaView />;
+      break;
+    case "sales":
+      departmentContent = <SalesCenterView />;
+      break;
+    case "projects":
+      departmentContent = <ProjectsView onNavigateToOffice={() => handleDepartmentChange("office")} />;
+      break;
+    case "analytics":
+      departmentContent = <AnalyticsView />;
+      break;
+    default:
+      departmentContent = null;
+  }
+
+  const officeNode = (
+    <div style={{ height: "calc(100vh - 56px)", width: "100vw", position: "relative", overflow: "hidden", display: "flex", backgroundColor: TERM_BG }}>
       <AblyLoader />
       {/* Game Scene — fills remaining space after sidebar, centered */}
       {sceneVisible && !consoleMode && <div style={{ flex: 1, position: "relative", minWidth: 0, display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden", marginRight: "calc(min(40vw, 800px) + 30px)" }}>
@@ -1283,7 +1332,7 @@ export default function OfficePage() {
           pointerEvents: "none",
         }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, pointerEvents: "auto" }}>
-            <h1 className="px-font" style={{ fontSize: 12, margin: 0, color: "#e8b040", textShadow: "2px 2px 0px rgba(0,0,0,0.8), 0 0 12px rgba(200,155,48,0.3)", letterSpacing: "0.05em" }}>Open Office</h1>
+            <h1 className="font-montserrat tracking-wider uppercase" style={{ fontSize: 13, fontWeight: 600, margin: 0, color: "#00C2FF", textShadow: "0 0 12px rgba(0,194,255,0.4)" }}>LinDev Office</h1>
             <span
               title={APP_BUILD_TIME ? `Web UI v${APP_VERSION}\nBuild ${APP_BUILD_TIME}` : `Web UI v${APP_VERSION}`}
               style={{
@@ -1446,10 +1495,10 @@ export default function OfficePage() {
         <div className={`term-dotgrid${scrollFrozen ? " console-transitioning" : ""}`} style={{
           position: "fixed",
           right: 0,
-          top: 0,
+          top: 56,
           width: consoleMode ? "100vw" : "min(40vw, 800px)",
           minWidth: 260,
-          height: "100vh",
+          height: "calc(100vh - 56px)",
           backgroundColor: TERM_PANEL,
           border: "none",
           borderLeft: "none",
@@ -2671,5 +2720,16 @@ export default function OfficePage() {
         </button>
       )}
     </div>
+  );
+
+  return (
+    <LinDevShell
+      currentDepartment={currentDepartment}
+      onDepartmentChange={handleDepartmentChange}
+      officeContent={officeNode}
+      departmentContent={departmentContent}
+      onOpenSettings={() => setShowSettings(true)}
+      onOpenCommandPalette={() => setShowCommandPalette(true)}
+    />
   );
 }

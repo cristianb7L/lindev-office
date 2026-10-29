@@ -79,8 +79,29 @@ const config: Config = {
           text: "var(--office-text)",
           gold: "var(--office-gold)",
         },
+
+        // LinDev AI Studio official palette
+        lindev: {
+          cyan: "#00C2FF",
+          purple: "#7B2FFF",
+          "bg-start": "#0E0E22",
+          "bg-mid": "#08081A",
+          "bg-end": "#05050F",
+          panel: "#101026",
+          surface: "#161633",
+          border: "#25254d",
+          "border-light": "rgba(123, 47, 255, 0.2)",
+          glow: "rgba(0, 194, 255, 0.25)",
+        },
+      },
+      backgroundImage: {
+        "lindev-bg": "linear-gradient(180deg, #0E0E22 0%, #08081A 50%, #05050F 100%)",
+        "lindev-gradient": "linear-gradient(135deg, #00C2FF 0%, #7B2FFF 100%)",
+        "lindev-card": "linear-gradient(135deg, rgba(22, 22, 51, 0.7) 0%, rgba(14, 14, 34, 0.9) 100%)",
       },
       fontFamily: {
+        sans: ["Montserrat", "Inter", "system-ui", "sans-serif"],
+        montserrat: ["Montserrat", "sans-serif"],
         mono: ["JetBrains Mono", "SF Mono", "Menlo", "Consolas", "monospace"],
         pixel: ["Press Start 2P", "monospace"],
       },

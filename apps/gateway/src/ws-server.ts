@@ -408,7 +408,7 @@ export const wsChannel: Channel = {
 
       const tryListen = () => {
         const httpServer = createServer(requestHandler);
-        httpServer.listen(port, () => {
+        httpServer.listen(port, "127.0.0.1", () => {
           // When port=0, OS assigns a random port — read the actual value
           const actualPort = (httpServer.address() as any)?.port ?? port;
           port = actualPort;

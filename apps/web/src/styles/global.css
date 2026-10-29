@@ -7,43 +7,55 @@ html, body {
   height: 100%;
 }
 html {
-  background: #0a0a0b;
+  background: #08081A;
+  background-image: linear-gradient(180deg, #0E0E22 0%, #08081A 50%, #05050F 100%);
+  color: #e2e8f0;
+  font-family: 'Montserrat', 'Inter', system-ui, sans-serif;
 }
 
 :root {
-  /* ── Office scene (pixel art, warm purple) ── */
-  --office-bg: #16122a;
-  --office-panel: #1e1a30;
-  --office-border: #3d2e54;
-  --office-text: #eddcb8;
-  --office-gold: #e8b040;
+  /* ── LinDev AI Studio Official Identity ── */
+  --lindev-bg-start: #0E0E22;
+  --lindev-bg-mid: #08081A;
+  --lindev-bg-end: #05050F;
+  --lindev-cyan: #00C2FF;
+  --lindev-purple: #7B2FFF;
+  --lindev-gradient: linear-gradient(135deg, #00C2FF 0%, #7B2FFF 100%);
+  --lindev-bg-gradient: linear-gradient(180deg, #0E0E22 0%, #08081A 50%, #05050F 100%);
 
-  /* ── Console/chat (Studio theme defaults — neutral gray + blue accent) ── */
-  --term-bg: #0a0a0b;
-  --term-panel: #111113;
-  --term-card: #18181b;
-  --term-surface: #18181b;
-  --term-border: #27272a;
-  --term-border-dim: #1c1c1f;
-  --term-green: #3b82f6;
-  --term-green-dim: #64748b;
-  --term-text: #94a3b8;
-  --term-text-bright: #e2e8f0;
-  --term-accent: #3b82f6;
-  --term-accent-rgb: 59,130,246;
-  --term-code-bg: #09090b;
-  --term-code-text: #94a3b8;
-  --term-scroll-thumb: #27272a;
-  --term-sem-green: #22c55e;
-  --term-sem-yellow: #eab308;
+  /* ── Office scene (pixel art, warm purple) ── */
+  --office-bg: #0e0e22;
+  --office-panel: #13132e;
+  --office-border: #2c2552;
+  --office-text: #eddcb8;
+  --office-gold: #00C2FF;
+
+  /* ── Console/chat (LinDev Studio theme defaults) ── */
+  --term-bg: #08081A;
+  --term-panel: #0E0E22;
+  --term-card: #12122b;
+  --term-surface: #141433;
+  --term-border: #23234d;
+  --term-border-dim: #171736;
+  --term-green: #00C2FF;
+  --term-green-dim: #71719c;
+  --term-text: #a5a5cf;
+  --term-text-bright: #f0f0ff;
+  --term-accent: #00C2FF;
+  --term-accent-rgb: 0,194,255;
+  --term-code-bg: #05050F;
+  --term-code-text: #b8b8e0;
+  --term-scroll-thumb: #252554;
+  --term-sem-green: #10b981;
+  --term-sem-yellow: #f59e0b;
   --term-sem-red: #ef4444;
-  --term-sem-blue: #3b82f6;
-  --term-sem-purple: #a78bfa;
-  --term-sem-cyan: #06b6d4;
+  --term-sem-blue: #00C2FF;
+  --term-sem-purple: #7B2FFF;
+  --term-sem-cyan: #00C2FF;
 
   /* ── Design Tokens ── */
-  /* Font — sans for UI chrome, mono for code/data */
-  --font-sans: 'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  /* Font — Montserrat for UI chrome, mono for code/data */
+  --font-sans: 'Montserrat', 'Inter', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
   --font-size-base: 13px;
   --font-size-sm: 12px;

@@ -4,25 +4,25 @@ import "@/components/office/ui/primitives/primitives.css";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 export const metadata: Metadata = {
-  title: "Open Office",
-  description: "Control your AI agents from anywhere",
+  title: "LinDev Office | AI Studio Operations",
+  description: "Plataforma privada de operaciones de LinDev AI Studio",
   manifest: "/manifest.json",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="es">
       <head>
-        <meta name="theme-color" content="#0a0a0b" />
+        <meta name="theme-color" content="#08081A" />
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@300;400;500&family=Press+Start+2P&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@300;400;500&family=Press+Start+2P&display=swap"
           rel="stylesheet"
         />
       </head>
-      <body style={{ margin: 0, backgroundColor: "#0a0a0b", color: "#e2e8f0", fontFamily: "'Inter', system-ui, sans-serif" }}>
+      <body style={{ margin: 0, backgroundColor: "#08081A", color: "#e2e8f0", fontFamily: "'Montserrat', 'Inter', system-ui, sans-serif" }}>
         <TooltipProvider delayDuration={300} skipDelayDuration={100}>
         {children}
         </TooltipProvider>

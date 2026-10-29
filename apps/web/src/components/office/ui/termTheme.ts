@@ -25,6 +25,30 @@ export type TermTheme = {
 };
 
 export const TERM_THEMES: Record<string, TermTheme> = {
+  lindev: {
+    name: "LinDev Studio",
+    accent: "#00C2FF",
+    accentRgb: "0,194,255",
+    dim: "#71719c",
+    text: "#a5a5cf",
+    textBright: "#f0f0ff",
+    bg: "#08081A",
+    panel: "#0E0E22",
+    surface: "#141433",
+    hover: "#1c1c42",
+    border: "#252552",
+    borderDim: "#181838",
+    codeBg: "#05050F",
+    codeText: "#b8b8e0",
+    scrollThumb: "#28285a",
+    clean: true,
+    green: "#10b981",
+    yellow: "#f59e0b",
+    red: "#ef4444",
+    blue: "#00C2FF",
+    purple: "#7B2FFF",
+    cyan: "#00C2FF",
+  },
   studio: {
     name: "Studio",
     accent: "#3b82f6",

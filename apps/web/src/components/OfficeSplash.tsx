@@ -58,11 +58,11 @@ interface RainDrop {
 
 // ── Boot sequence lines ─────────────────────────────────────────────
 const BOOT_LINES = [
-  { text: "> SYSTEM INIT...", color: "#22c55e", delay: 0 },
-  { text: "> LOADING NEURAL CORE", color: "#22c55e", delay: 600 },
-  { text: "> OPEN OFFICE ENGINE V1.0", color: "#818cf8", delay: 1200 },
-  { text: "> MULTI-AGENT SOFTWARE DELIVERY", color: "#a1a1aa", delay: 1600 },
-  { text: "> OFFICE MODE READY", color: "#f97316", delay: 2000 },
+  { text: "> SYSTEM INIT...", color: "#00C2FF", delay: 0 },
+  { text: "> LINDEV AI STUDIO KERNEL", color: "#00C2FF", delay: 600 },
+  { text: "> MULTI-AGENT ORCHESTRATION ENGINE", color: "#7B2FFF", delay: 1200 },
+  { text: "> SECURE LOCAL RUNTIME: 127.0.0.1", color: "#a1a1aa", delay: 1600 },
+  { text: "> LINDEV OFFICE READY", color: "#00C2FF", delay: 2000 },
 ];
 
 export default function OfficeSplash({ onComplete }: { onComplete: () => void }) {
@@ -217,19 +217,20 @@ export default function OfficeSplash({ onComplete }: { onComplete: () => void })
 
         // Glow behind title
         const grd = ctx.createRadialGradient(width / 2, height / 2 - 30, 0, width / 2, height / 2 - 30, 200);
-        grd.addColorStop(0, `rgba(79, 70, 229, ${0.3 * titleAlpha})`);
-        grd.addColorStop(1, "rgba(79, 70, 229, 0)");
+        grd.addColorStop(0, `rgba(0, 194, 255, ${0.35 * titleAlpha})`);
+        grd.addColorStop(0.5, `rgba(123, 47, 255, ${0.25 * titleAlpha})`);
+        grd.addColorStop(1, "rgba(8, 8, 26, 0)");
         ctx.fillStyle = grd;
         ctx.fillRect(0, 0, width, height);
 
         // Big pixel title
         const pixelScale = Math.min(4, width / 120);
         const titleColor = `rgba(255, 255, 255, ${titleAlpha})`;
-        drawPixelText(ctx, "OPEN", width / 2, height / 2 - 40, pixelScale, titleColor);
-        drawPixelText(ctx, "OFFICE", width / 2, height / 2 + 10, pixelScale, `rgba(249, 115, 22, ${titleAlpha})`);
+        drawPixelText(ctx, "LINDEV", width / 2, height / 2 - 40, pixelScale, titleColor);
+        drawPixelText(ctx, "OFFICE", width / 2, height / 2 + 10, pixelScale, `rgba(0, 194, 255, ${titleAlpha})`);
 
         // Decorative line
-        ctx.strokeStyle = `rgba(79, 70, 229, ${titleAlpha * 0.6})`;
+        ctx.strokeStyle = `rgba(123, 47, 255, ${titleAlpha * 0.7})`;
         ctx.lineWidth = 2;
         const lineW = Math.min(280, width - 80);
         ctx.beginPath();
@@ -240,10 +241,10 @@ export default function OfficeSplash({ onComplete }: { onComplete: () => void })
         // Subtitle
         if (elapsed > 3800) {
           const subAlpha = Math.min(1, (elapsed - 3800) / 600);
-          ctx.font = "13px monospace";
-          ctx.fillStyle = `rgba(170, 170, 170, ${subAlpha})`;
+          ctx.font = "12px 'Montserrat', monospace";
+          ctx.fillStyle = `rgba(165, 165, 207, ${subAlpha})`;
           ctx.textAlign = "center";
-          ctx.fillText("PARALLEL AI AGENTS. ONE WORKSPACE.", width / 2, height / 2 + 76);
+          ctx.fillText("AI STUDIO OPERATIONS PLATFORM", width / 2, height / 2 + 76);
           ctx.textAlign = "start";
         }
       }
@@ -252,7 +253,7 @@ export default function OfficeSplash({ onComplete }: { onComplete: () => void })
       if (elapsed > 4600) {
         const blink = Math.floor(elapsed / 500) % 2 === 0;
         if (blink) {
-          drawPixelText(ctx, "PRESS START", width / 2, height / 2 + 110, 2, "#22c55e");
+          drawPixelText(ctx, "PRESS START", width / 2, height / 2 + 110, 2, "#00C2FF");
         }
       }
 

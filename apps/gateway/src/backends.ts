@@ -56,7 +56,7 @@ const backends: AIBackend[] = [
     supportsStructuredOutput: true,
     buildArgs(prompt, opts) {
       const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
-      if (!isRoot) args.push("--dangerously-skip-permissions");
+      if (!isRoot && opts.fullAccess) args.push("--dangerously-skip-permissions");
       if (!opts.skipResume) {
         if (opts.resumeSessionId) {
           args.push("--resume", opts.resumeSessionId);
