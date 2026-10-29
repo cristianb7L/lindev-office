@@ -73,6 +73,13 @@ export default function MarketingStudioView() {
     refreshData();
   };
 
+  const handleSendToLibrary = (item: ContentItem) => {
+    saveContent(item);
+    setEditingContent(null);
+    refreshData();
+    setActiveTab("library");
+  };
+
   return (
     <div className="flex-1 overflow-y-auto px-6 py-6 max-w-7xl mx-auto w-full space-y-6 font-sans">
       {/* Top Header */}
@@ -160,7 +167,7 @@ export default function MarketingStudioView() {
 
       {/* Tab Contents */}
       <div hidden={activeTab !== "creative"}>
-        <CreativeStudio active={activeTab === "creative"} />
+        <CreativeStudio active={activeTab === "creative"} campaigns={campaigns} onSendToLibrary={handleSendToLibrary} />
       </div>
       {activeTab === "library" && (
         <ContentLibrary

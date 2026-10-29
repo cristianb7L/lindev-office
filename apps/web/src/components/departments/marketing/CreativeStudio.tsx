@@ -1,13 +1,14 @@
 "use client";
 
 import { memo, useEffect, useId, useRef, useState } from "react";
-import { ArrowUpRight, Check, Download, Pause, Play, Save, Sparkles } from "lucide-react";
+import { ArrowUpRight, Check, Download, Pause, Play, Save, Send, Sparkles } from "lucide-react";
 import { creativeDirector } from "@/lib/creative-engine/director";
 import { getFamiliesByFormat, getFamilyById } from "@/lib/creative-engine/families";
 import { getCreativeDesigns, saveCreativeDesign } from "@/lib/creative-engine/storage";
+import { designToContentItem, deriveDesignCaption } from "@/lib/creative-engine/bridge";
 import { AVAILABLE_FAMILY_IDS, createStarterContent, FORMAT_LABELS, INITIAL_FAMILIES, isFamilyAvailable, REEL_DURATION, renderCreativeSvg } from "@/lib/creative-engine/renderers";
 import { downloadCreativeZip } from "@/lib/creative-engine/exporter";
-import { sanitizeNoHashtags } from "@/lib/marketing-storage";
+import { sanitizeNoHashtags, type Campaign, type ContentItem } from "@/lib/marketing-storage";
 import type { CommercialObjective, ContentFormat, CreativeDesignRecord, CreativeProposal, StructuredContent, TargetAudience } from "@/lib/creative-engine/types";
 
 const fieldClass = "w-full rounded-lg border border-[#303050] bg-[#09091b] px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00C2FF]";
@@ -23,7 +24,7 @@ const Artwork = memo(function Artwork({ design, slide = 0, time = 0 }: { design:
   return <div data-artwork={design.format} dangerouslySetInnerHTML={{ __html: renderCreativeSvg(design, { slide, time, idPrefix: id }) }} />;
 });
 
-export default function CreativeStudio({ active }: { active: boolean }) {
+export default function CreativeStudio({ active, campaigns = [], initialBrief, pendingDesign, onSendToLibrary, onDesignSaved }: { active: boolean; campaigns?: Campaign[]; initialBrief?: { campaignId?: string; scheduledDate?: string } | null; pendingDesign?: CreativeDesignRecord | null; onSendToLibrary?: (item: ContentItem) => void; onDesignSaved?: (design: CreativeDesignRecord) => void; }) {
   const [design, setDesign] = useState(() => newDesign("post"));
   const [saved, setSaved] = useState<CreativeDesignRecord[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -36,11 +37,27 @@ export default function CreativeStudio({ active }: { active: boolean }) {
   const [proposal, setProposal] = useState<CreativeProposal | null>(null);
   const [notice, setNotice] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [sendOpen, setSendOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendDate, setSendDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [sendCampaignId, setSendCampaignId] = useState("");
+  const [sendCaption, setSendCaption] = useState("");
   const family = getFamilyById(design.visualFamilyId)!;
   const families = getFamiliesByFormat(design.format);
 
   useEffect(() => { setSaved(getCreativeDesigns()); }, []);
   useEffect(() => { if (!active) setPlaying(false); }, [active]);
+  useEffect(() => {
+    if (!pendingDesign) return;
+    setDesign(pendingDesign);
+    setDirty(false);
+    resetPreview();
+  }, [pendingDesign]);
+  useEffect(() => {
+    if (!initialBrief) return;
+    setSendCampaignId(initialBrief.campaignId || "");
+    if (initialBrief.scheduledDate) setSendDate(initialBrief.scheduledDate);
+  }, [initialBrief]);
   useEffect(() => {
     if (!playing) return;
     let frame: number;
@@ -82,7 +99,33 @@ export default function CreativeStudio({ active }: { active: boolean }) {
       const result = saveCreativeDesign(design);
       setDesign(result); setSaved(getCreativeDesigns()); setDirty(false);
       setNotice("Diseño guardado en este navegador.");
-    } catch { setNotice("No se pudo guardar. Revisa el espacio y los permisos de almacenamiento del navegador; tus cambios siguen abiertos."); }
+      onDesignSaved?.(result);
+    } catch { setNotice("No se pudo guardar. Revisa el espacio y los permisos del almacenamiento del navegador; tus cambios siguen abiertos."); }
+  };
+  const openSendModal = () => {
+    try {
+      const target = design.id ? design : saveCreativeDesign(design);
+      setDesign(target); setSaved(getCreativeDesigns()); setDirty(false);
+      setSendCaption(deriveDesignCaption(target));
+      setSendOpen(true); setNotice("");
+    } catch { setNotice("No se pudo guardar el diseño; revisa el almacenamiento del navegador antes de enviarlo a la biblioteca."); }
+  };
+  const confirmSend = () => {
+    if (!onSendToLibrary) return;
+    if (sending) return;
+    try {
+      setSending(true);
+      const linked = { ...design, campaignId: sendCampaignId || undefined, scheduledDate: sendDate || undefined };
+      const stored = saveCreativeDesign(linked);
+      setDesign(stored); setSaved(getCreativeDesigns()); setDirty(false);
+      onDesignSaved?.(stored);
+      const item = designToContentItem(stored, { campaignId: sendCampaignId || undefined, scheduledDate: sendDate || undefined });
+      if (sendCaption.trim()) item.caption = sanitizeNoHashtags(sendCaption);
+      onSendToLibrary(item);
+      setSendOpen(false);
+      setNotice("Pieza enviada a la Biblioteca de Contenido con su diseño vinculado.");
+    } catch { setNotice("No se pudo enviar a la biblioteca. El diseño sigue guardado y abierto."); }
+    finally { setSending(false); }
   };
   const openSavedDesign = (id: string) => {
     const item = saved.find((item) => item.id === id);
@@ -107,7 +150,7 @@ export default function CreativeStudio({ active }: { active: boolean }) {
   return <section aria-label="Creative Engine 2.0" className="space-y-5">
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div><p className="text-[10px] tracking-[.24em] text-[#00C2FF] mb-2">LINDEV / CREATIVE ENGINE 2.0</p><h2 className="text-xl text-white">Una idea. Cuatro formas de contarla.</h2><p className="mt-1 text-xs text-[#9999ba]">Dirección de arte, edición y originales en un mismo espacio.</p></div>
-      <div className="flex gap-2"><button className={secondaryButton} disabled={exporting} onClick={async () => { setExporting(true); try { await downloadCreativeZip(design); setNotice("ZIP de originales SVG descargado."); } catch { setNotice("No se pudo exportar el diseño."); } finally { setExporting(false); } }}><Download size={14} />{exporting ? "Exportando…" : "Exportar SVG · ZIP"}</button><button className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#00C2FF] text-[#08081A] text-xs font-semibold" onClick={save}><Save size={14} />Guardar diseño</button></div>
+      <div className="flex gap-2"><button className={secondaryButton} disabled={exporting} onClick={async () => { setExporting(true); try { await downloadCreativeZip(design); setNotice("ZIP de originales SVG descargado."); } catch { setNotice("No se pudo exportar el diseño."); } finally { setExporting(false); } }}><Download size={14} />{exporting ? "Exportando…" : "Exportar SVG · ZIP"}</button><button className={secondaryButton} disabled={sending} onClick={openSendModal}><Send size={14} />Enviar a la biblioteca</button><button className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#00C2FF] text-[#08081A] text-xs font-semibold" onClick={save}><Save size={14} />Guardar diseño</button></div>
     </div>
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" aria-label="Formato">
       {(Object.keys(FORMAT_LABELS) as ContentFormat[]).map((format, index) => <button key={format} aria-pressed={design.format === format} onClick={() => switchFormat(format)} className={`text-left rounded-xl border px-4 py-3 transition-colors ${design.format === format ? "border-[#00C2FF] bg-[#00C2FF]/10" : "border-[#292945] bg-[#101024] hover:border-[#62628a]"}`}><span className="text-[10px] font-mono text-[#77779f]">0{index + 1} / </span><span className="text-sm text-white">{FORMAT_LABELS[format]}</span><span className="block mt-1 text-[10px] text-[#aaaac8]">{format === "post" || format === "carousel" ? "1080 × 1350 · 4:5" : "1080 × 1920 · 9:16"}{format === "reel" ? " · 9 s" : ""}</span></button>)}
@@ -156,5 +199,25 @@ export default function CreativeStudio({ active }: { active: boolean }) {
         <div className="grid sm:grid-cols-2 gap-2">{families.filter((item) => !isFamilyAvailable(item.id)).map((item) => <div key={item.id} className="p-3 rounded-lg border border-[#262640] bg-[#101024]"><div className="flex justify-between gap-2"><span className="text-xs text-[#c4c4de]">{item.code} · {item.name}</span><ArrowUpRight size={12} className="text-[#68688c]" /></div><p className="text-[10px] text-[#9999ba] mt-2">{item.description}</p><p className="text-[9px] uppercase tracking-wider text-[#77779f] mt-2">Renderizador pendiente</p></div>)}</div>
       </div>
     </div>
-  </section>;
+      {sendOpen && (
+        <div role="dialog" aria-modal="true" aria-label="Enviar diseño a la Biblioteca de Contenido" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-[#252552] bg-[#0E0E22] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#252552] pb-3">
+              <h3 className="text-sm text-white">Enviar a la Biblioteca de Contenido</h3>
+              <button aria-label="Cancelar envío" className="text-xs text-[#a5a5cf] hover:text-white" onClick={() => setSendOpen(false)}>Cerrar</button>
+            </div>
+            <p className="text-[11px] text-[#a5a5cf]">La pieza conserva el vínculo con este diseño: se actualizará aquí al editarlo y su miniatura usará el mismo renderizador.</p>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1.5 text-[11px] text-[#b5b5d2]"><span>Fecha programada</span><input aria-label="Fecha programada" type="date" className={fieldClass} value={sendDate} onChange={(e) => setSendDate(e.target.value)} /></label>
+              <label className="block space-y-1.5 text-[11px] text-[#b5b5d2]"><span>Campaña</span><select aria-label="Campaña" className={fieldClass} value={sendCampaignId} onChange={(e) => setSendCampaignId(e.target.value)}><option value="">Sin campaña</option>{campaigns.map((camp) => <option key={camp.id} value={camp.id}>{camp.name}</option>)}</select></label>
+            </div>
+            <label className="block space-y-1.5 text-[11px] text-[#b5b5d2]"><span>Caption para publicación (sin hashtags)</span><textarea aria-label="Caption para publicación" rows={4} className={fieldClass} value={sendCaption} onChange={(e) => setSendCaption(e.target.value)} /></label>
+            <div className="flex justify-end gap-2 border-t border-[#252552] pt-3">
+              <button className={secondaryButton} onClick={() => setSendOpen(false)}>Cancelar</button>
+              <button className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#00C2FF] to-[#7B2FFF] px-4 py-2 text-xs font-medium text-white disabled:opacity-40" onClick={confirmSend}><Send size={13} />{sending ? "Enviando…" : "Enviar pieza"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>;
 }
