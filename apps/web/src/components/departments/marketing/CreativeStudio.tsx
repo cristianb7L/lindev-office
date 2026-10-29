@@ -49,6 +49,10 @@ export default function CreativeStudio({ active, campaigns = [], initialBrief, p
   useEffect(() => { if (!active) setPlaying(false); }, [active]);
   useEffect(() => {
     if (!pendingDesign) return;
+    if (dirty) {
+      setNotice("Hay cambios sin guardar en el estudio. Guárdalos o descártalos antes de abrir otro diseño.");
+      return;
+    }
     setDesign(pendingDesign);
     setDirty(false);
     resetPreview();

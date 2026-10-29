@@ -17,6 +17,8 @@ interface EditorialCalendarProps {
   campaigns: Campaign[];
   onSelectContent: (content: ContentItem) => void;
   onCreateForDate: (dateStr: string) => void;
+  /** Optional: create a Creative Engine design brief preset for this date. */
+  onCreateCreativeForDate?: (dateStr: string) => void;
 }
 
 export default function EditorialCalendar({
@@ -24,6 +26,7 @@ export default function EditorialCalendar({
   campaigns,
   onSelectContent,
   onCreateForDate,
+  onCreateCreativeForDate,
 }: EditorialCalendarProps) {
   const [currentDate, setCurrentDate] = useState(() => new Date());
 
@@ -170,6 +173,18 @@ export default function EditorialCalendar({
                   >
                     <Plus className="w-3.5 h-3.5" />
                   </button>
+                  {onCreateCreativeForDate && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCreateCreativeForDate(dateStr);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-[#7B2FFF] hover:bg-[#7B2FFF]/10 transition-opacity"
+                      title={`Programar un diseño de Creative Engine para el ${dateStr}`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
 
                 {/* Day Content Badges */}

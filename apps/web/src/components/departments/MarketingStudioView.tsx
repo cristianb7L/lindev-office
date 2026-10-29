@@ -226,6 +226,11 @@ export default function MarketingStudioView() {
           campaigns={campaigns}
           onSelectContent={handleSelectContentForEdit}
           onCreateForDate={(dateStr) => handleStartNewCarousel(dateStr)}
+          onCreateCreativeForDate={(dateStr) => {
+            setPendingDesign(null);
+            setCreativeBrief({ scheduledDate: dateStr });
+            setActiveTab("creative");
+          }}
         />
       )}
     </div>
