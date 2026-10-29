@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "next lint",
     "test:creative": "node --require ./tests/register-typescript.cjs --test tests/creative-engine.test.ts",
+    "test:marketing": "node --require ./tests/register-typescript.cjs --test tests/marketing-bridge.test.ts",
     "previews:creative": "node --require ./tests/register-typescript.cjs tests/generate-creative-previews.ts"
   },
   "dependencies": {
