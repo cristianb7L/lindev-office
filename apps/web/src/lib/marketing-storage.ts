@@ -24,15 +24,21 @@ export interface CarouselSlideData {
   callToAction?: string;
 }
 
+/** Row formats accepted by the content library. Reel/story items come from Creative Engine designs. */
+export type ContentItemFormat = "carrusel" | "post" | "reel" | "historia";
+
 export interface ContentItem {
   id: string;
   campaignId?: string;
+  /** Creative Engine design record linked to this item; its artwork drives previews and exports. */
+  designId?: string;
   title: string;
-  format: "carrusel" | "post";
+  format: ContentItemFormat;
   status: ContentStatus;
   scheduledDate: string;
   caption: string;
-  slides: [
+  /** Fixed 5-slide panoramic structure for carousels and posts. Undefined for reel/story pieces created from Creative Engine. */
+  slides?: [
     CarouselSlideData,
     CarouselSlideData,
     CarouselSlideData,

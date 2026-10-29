@@ -41,7 +41,7 @@ export default function ContentLibrary({
 
     const matchesTitle = item.title.toLowerCase().includes(query);
     const matchesCaption = item.caption.toLowerCase().includes(query);
-    const matchesSlides = item.slides.some(
+    const matchesSlides = (item.slides ?? []).some(
       (s) =>
         s.title.toLowerCase().includes(query) ||
         s.bodyText.toLowerCase().includes(query) ||
@@ -202,7 +202,7 @@ export default function ContentLibrary({
                   </select>
 
                   <span className="text-[10px] font-mono text-[#71719c]">
-                    {item.slides.length} SLIDES (4:5)
+                    {item.slides ? `${item.slides.length} SLIDES (4:5)` : "PIEZA CREATIVA"}
                   </span>
                 </div>
 
@@ -212,7 +212,7 @@ export default function ContentLibrary({
 
                 {/* 5-Slide Mini Ribbon Indicator */}
                 <div className="grid grid-cols-5 gap-1 py-1">
-                  {item.slides.map((s) => (
+                  {(item.slides ?? []).map((s) => (
                     <div
                       key={s.slideNumber}
                       className="h-1.5 rounded-full bg-[#7B2FFF]/30 group-hover:bg-[#00C2FF]/60 transition-colors"

@@ -153,4 +153,8 @@ export interface CreativeDesignRecord {
   status: "Borrador" | "Revisión" | "Aprobado";
   createdAt: number;
   updatedAt: number;
+  /** Campaign linked from Marketing Studio (optional integration field). */
+  campaignId?: string;
+  /** Scheduled publication date (YYYY-MM-DD) set from the library or calendar (optional integration field). */
+  scheduledDate?: string;
 }

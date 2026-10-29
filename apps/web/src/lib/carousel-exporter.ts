@@ -2,9 +2,15 @@
 
 import JSZip from "jszip";
 import type { ContentItem, CarouselSlideData } from "./marketing-storage";
+import { createDefaultSlides } from "./marketing-storage";
+
+/** Legacy carousels always carry the fixed 5-slide structure; Creative Engine-linked pieces use their own renderer instead. */
+function resolveSlides(content: ContentItem): CarouselSlideData[] {
+  return content.slides ?? createDefaultSlides(content.title);
+}
 
 export function generatePanoramicCarouselHtml(content: ContentItem): string {
-  const slides = content.slides;
+  const slides = resolveSlides(content);
 
   const starSvg = `
     <svg width="32" height="32" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -282,7 +288,7 @@ export async function downloadCarouselZip(content: ContentItem): Promise<void> {
   zip.file("carousel-panoramico.html", fullHtml);
 
   // 2. Individual slide files
-  content.slides.forEach((slide) => {
+  resolveSlides(content).forEach((slide) => {
     zip.file(`slide-${slide.slideNumber}.html`, fullHtml);
   });
 

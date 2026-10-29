@@ -36,11 +36,21 @@ export default function PanoramicCarouselEditor({
   const [isExporting, setIsExporting] = useState(false);
   const [saveToast, setSaveToast] = useState(false);
 
-  const currentSlide = content.slides[activeSlideIndex];
+  // Creative Engine-linked pieces without panoramic slides (reel/historia) are edited in Creative Studio instead.
+  if (!content.slides) {
+    return (
+      <div className="flex-1 px-6 py-16 max-w-7xl mx-auto w-full text-center space-y-2">
+        <p className="text-sm text-white">Este contenido se edita desde Creative Engine.</p>
+        <p className="text-xs text-[#a5a5cf]">Ábrelo con «Editar diseño» en la Biblioteca de Contenido.</p>
+      </div>
+    );
+  }
+  const slides = content.slides;
+  const currentSlide = slides[activeSlideIndex];
 
   const updateSlideField = (field: keyof CarouselSlideData, value: string) => {
     setContent((prev) => {
-      const nextSlides = [...prev.slides] as ContentItem["slides"];
+      const nextSlides = [...(prev.slides ?? [])] as NonNullable<ContentItem["slides"]>;
       nextSlides[activeSlideIndex] = {
         ...nextSlides[activeSlideIndex],
         [field]: value,
@@ -202,7 +212,7 @@ export default function PanoramicCarouselEditor({
 
           {/* 5 Slide Buttons */}
           <div className="grid grid-cols-5 gap-2">
-            {content.slides.map((s, idx) => (
+            {slides.map((s, idx) => (
               <button
                 key={s.slideNumber}
                 onClick={() => {
@@ -425,7 +435,7 @@ export default function PanoramicCarouselEditor({
                   background: "linear-gradient(90deg, #0E0E22 0%, #08081A 50%, #05050F 100%)",
                 }}
               >
-                {content.slides.map((slide, idx) => (
+                {slides.map((slide, idx) => (
                   <div
                     key={slide.slideNumber}
                     onClick={() => {

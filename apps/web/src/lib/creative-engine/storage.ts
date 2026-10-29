@@ -15,7 +15,7 @@ interface HistoryEntry {
 function isDesignRecord(value: unknown): value is CreativeDesignRecord {
   if (!value || typeof value !== "object") return false;
   const d = value as CreativeDesignRecord;
-  return typeof d.id === "string" && typeof d.title === "string"
+  const baseValidation = typeof d.id === "string" && typeof d.title === "string"
     && getFamilyById(d.visualFamilyId)?.format === d.format
     && !!d.artDirection?.composition && !!d.artDirection?.visualAssets
     && !!d.artDirection?.colorStrategy && !!d.artDirection?.typographyHierarchy
@@ -25,6 +25,10 @@ function isDesignRecord(value: unknown): value is CreativeDesignRecord {
     && [d.content.subtitle, d.content.badge, d.content.ctaText].every((text) => text === undefined || typeof text === "string")
     && (d.format !== "carousel" || (Array.isArray(d.content.slides) && d.content.slides.length > 0 && d.content.slides.every((slide) =>
       slide && [slide.title, slide.eyebrow, slide.bodyText, slide.visualHighlight].every((text) => typeof text === "string"))));
+  const linkFields = value as { campaignId?: unknown; scheduledDate?: unknown };
+  return baseValidation
+    && (linkFields.campaignId === undefined || typeof linkFields.campaignId === "string")
+    && (linkFields.scheduledDate === undefined || typeof linkFields.scheduledDate === "string");
 }
 
 export function getCreativeDesigns(): CreativeDesignRecord[] {
