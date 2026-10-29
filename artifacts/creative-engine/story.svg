@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920" role="img" aria-label="El contexto lo cambia todo." style="display:block;width:100%;height:auto;font-family:Montserrat,Arial,sans-serif">
+    <defs><linearGradient id="story-bg" x2="0" y2="1"><stop stop-color="#0E0E22"/><stop offset="1" stop-color="#05050F"/></linearGradient>
+    <linearGradient id="story-brand" x2="1" y2="1"><stop stop-color="#00C2FF"/><stop offset="1" stop-color="#7B2FFF"/></linearGradient>
+    <radialGradient id="story-glow"><stop stop-color="#7B2FFF" stop-opacity="0.175"/><stop offset="1" stop-color="#7B2FFF" stop-opacity="0"/></radialGradient></defs>
+    <rect width="1080" height="1920" fill="url(#story-bg)"/><ellipse cx="1000" cy="550" rx="650" ry="700" fill="url(#story-glow)"/>
+    
+    <g transform="translate(74 226) scale(0.75)"><path d="M32 4 L36 28 L60 32 L36 36 L32 60 L28 36 L4 32 L28 28 Z" fill="url(#story-brand)"/></g><text x="140" y="260" fill="#ffffff" font-size="24" font-weight="300" letter-spacing="6.7">LINDEV</text><text x="140" y="290" fill="#a5a5cf" font-family="'JetBrains Mono',monospace" font-size="20" letter-spacing="2">AI STUDIO</text><text x="810" y="260" fill="#a5a5cf" font-family="'JetBrains Mono',monospace" font-size="20" letter-spacing="2">@lindev.ai</text><circle cx="970" cy="940" r="540" fill="none" stroke="#7B2FFF" stroke-width="2"/>
+      <circle cx="970" cy="940" r="460" fill="none" stroke="#00C2FF" opacity=".3"/>
+      <rect x="80" y="410" width="920" height="950" rx="36" fill="#11112a" stroke="#33335b"/>
+      <rect x="80" y="410" width="920" height="12" rx="6" fill="#00C2FF"/>
+      <text fill="#00C2FF" font-size="22" font-weight="500" text-anchor="start" letter-spacing="0"><tspan x="145" y="507">INTELIGENCIA APLICADA</tspan></text>
+      <text fill="#ffffff" font-size="84" font-weight="700" text-anchor="start" letter-spacing="0"><tspan x="145" y="734">El contexto lo</tspan><tspan x="145" y="834.8">cambia todo.</tspan></text>
+      <path d="M145 1090 H250" stroke="#00C2FF" stroke-width="3"/>
+      <text fill="#b7b7d5" font-size="30" font-weight="400" text-anchor="start" letter-spacing="0"><tspan x="145" y="1170">Define el objetivo. Conecta el</tspan><tspan x="145" y="1206">contexto. Mantén la revisión humana en</tspan><tspan x="145" y="1242">cada decisión importante.</tspan></text>
+      <rect x="80" y="1460" width="920" height="150" rx="75" fill="#00C2FF"/>
+      <text fill="#08081A" font-size="31" font-weight="700" text-anchor="middle" letter-spacing="0"><tspan x="540" y="1531">Exploremos tu próximo proyecto</tspan></text>
+      <text fill="#b7b7d5" font-size="21" font-weight="500" text-anchor="middle" letter-spacing="0"><tspan x="540" y="1701">INGENIERÍA CON INTENCIÓN</tspan></text><path d="M80 1808 H1000" stroke="#ffffff" opacity=".15"/><text x="80" y="1855" fill="#a5a5cf" font-family="'JetBrains Mono',monospace" font-size="20" letter-spacing="2">LINDEV AI STUDIO</text><text x="810" y="1855" fill="#00C2FF" font-family="'JetBrains Mono',monospace" font-size="20" letter-spacing="2">lindev.ai ↗</text></svg>

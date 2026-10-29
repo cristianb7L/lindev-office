@@ -49,8 +49,9 @@ const STORAGE_KEY_CONTENTS = "lindev_marketing_contents";
 /**
  * Clean any hashtags from text to strictly enforce LinDev brand guidelines.
  */
-export function sanitizeNoHashtags(text: string): string {
-  return text.replace(/#\w+/g, "").replace(/#+/g, "").trim();
+export function sanitizeNoHashtags(text: string, trim = true): string {
+  const clean = text.replace(/#[\p{L}\p{N}_]+/gu, "").replace(/#+/g, "");
+  return trim ? clean.trim() : clean;
 }
 
 /**

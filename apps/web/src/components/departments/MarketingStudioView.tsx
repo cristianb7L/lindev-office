@@ -13,6 +13,7 @@ import ContentLibrary from "./marketing/ContentLibrary";
 import PanoramicCarouselEditor from "./marketing/PanoramicCarouselEditor";
 import CampaignManager from "./marketing/CampaignManager";
 import EditorialCalendar from "./marketing/EditorialCalendar";
+import CreativeStudio from "./marketing/CreativeStudio";
 import {
   getContents,
   getCampaigns,
@@ -22,10 +23,10 @@ import {
   type Campaign,
 } from "@/lib/marketing-storage";
 
-type MarketingTab = "library" | "editor" | "campaigns" | "calendar";
+type MarketingTab = "creative" | "library" | "editor" | "campaigns" | "calendar";
 
 export default function MarketingStudioView() {
-  const [activeTab, setActiveTab] = useState<MarketingTab>("library");
+  const [activeTab, setActiveTab] = useState<MarketingTab>("creative");
   const [contents, setContents] = useState<ContentItem[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
 
@@ -86,23 +87,26 @@ export default function MarketingStudioView() {
             </h1>
           </div>
           <p className="mt-1 text-xs text-[#a5a5cf]">
-            Gestión y producción de contenido de alto impacto para LinDev AI Studio: Carruseles panorámicos de 5 slides, captions sin hashtags y calendario editorial.
+            Dirección creativa y producción de contenido para LinDev AI Studio.
           </p>
         </div>
 
         <div className="flex items-center gap-3">
           <button
-            onClick={() => handleStartNewCarousel()}
+            onClick={() => setActiveTab("creative")}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-[#00C2FF] to-[#7B2FFF] text-white text-xs font-medium shadow-lg hover:opacity-95 transition-all"
           >
             <Plus className="w-4 h-4" />
-            <span>Crear Carrusel</span>
+            <span>Crear diseño</span>
           </button>
         </div>
       </div>
 
       {/* Main Tabs Navigation */}
-      <div className="flex items-center gap-2 border-b border-[#252552]/80">
+      <div className="flex items-center gap-2 overflow-x-auto border-b border-[#252552]/80">
+        <button onClick={() => setActiveTab("creative")} className={`flex shrink-0 items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 ${activeTab === "creative" ? "border-[#00C2FF] text-[#00C2FF]" : "border-transparent text-[#a5a5cf] hover:text-white"}`}>
+          <Sparkles className="w-4 h-4" />Creative Engine
+        </button>
         <button
           onClick={() => setActiveTab("library")}
           className={`flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-all ${
@@ -155,6 +159,9 @@ export default function MarketingStudioView() {
       </div>
 
       {/* Tab Contents */}
+      <div hidden={activeTab !== "creative"}>
+        <CreativeStudio active={activeTab === "creative"} />
+      </div>
       {activeTab === "library" && (
         <ContentLibrary
           contents={contents}

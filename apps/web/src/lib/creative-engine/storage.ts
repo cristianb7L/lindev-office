@@ -1,6 +1,7 @@
 "use client";
 
 import type { CreativeDesignRecord, ContentFormat, VisualFamilyId } from "./types";
+import { getFamilyById } from "./families";
 
 const STORAGE_KEY_DESIGNS = "lindev_creative_designs";
 const STORAGE_KEY_HISTORY = "lindev_creative_history";
@@ -11,11 +12,27 @@ interface HistoryEntry {
   timestamp: number;
 }
 
+function isDesignRecord(value: unknown): value is CreativeDesignRecord {
+  if (!value || typeof value !== "object") return false;
+  const d = value as CreativeDesignRecord;
+  return typeof d.id === "string" && typeof d.title === "string"
+    && getFamilyById(d.visualFamilyId)?.format === d.format
+    && !!d.artDirection?.composition && !!d.artDirection?.visualAssets
+    && !!d.artDirection?.colorStrategy && !!d.artDirection?.typographyHierarchy
+    && d.artDirection.visualFamilyId === d.visualFamilyId
+    && typeof d.content?.title === "string" && typeof d.content?.eyebrow === "string"
+    && typeof d.content?.bodyText === "string"
+    && [d.content.subtitle, d.content.badge, d.content.ctaText].every((text) => text === undefined || typeof text === "string")
+    && (d.format !== "carousel" || (Array.isArray(d.content.slides) && d.content.slides.length > 0 && d.content.slides.every((slide) =>
+      slide && [slide.title, slide.eyebrow, slide.bodyText, slide.visualHighlight].every((text) => typeof text === "string"))));
+}
+
 export function getCreativeDesigns(): CreativeDesignRecord[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = localStorage.getItem(STORAGE_KEY_DESIGNS);
-    return raw ? JSON.parse(raw) : [];
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter(isDesignRecord) : [];
   } catch (err) {
     console.error("[CreativeStorage] Failed to read designs:", err);
     return [];
@@ -28,9 +45,6 @@ export function saveCreativeDesign(
   const designs = getCreativeDesigns();
   const now = Date.now();
 
-  // Also record family usage to update history
-  recordFamilyUsage(design.format, design.visualFamilyId);
-
   if (design.id) {
     const idx = designs.findIndex((d) => d.id === design.id);
     if (idx !== -1) {
@@ -42,6 +56,7 @@ export function saveCreativeDesign(
       };
       designs[idx] = updated;
       localStorage.setItem(STORAGE_KEY_DESIGNS, JSON.stringify(designs));
+      recordFamilyUsage(design.format, design.visualFamilyId);
       return updated;
     }
   }
@@ -54,6 +69,7 @@ export function saveCreativeDesign(
   };
   designs.unshift(newDesign);
   localStorage.setItem(STORAGE_KEY_DESIGNS, JSON.stringify(designs));
+  recordFamilyUsage(design.format, design.visualFamilyId);
   return newDesign;
 }
 

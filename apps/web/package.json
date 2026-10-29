@@ -6,7 +6,9 @@
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test:creative": "node --require ./tests/register-typescript.cjs --test tests/creative-engine.test.ts",
+    "previews:creative": "node --require ./tests/register-typescript.cjs tests/generate-creative-previews.ts"
   },
   "dependencies": {
     "@ducanh2912/next-pwa": "^10.2.0",

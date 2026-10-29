@@ -15,6 +15,15 @@ import {
 import { getFamiliesByFormat, getFamilyById } from "./families";
 import { getRecentFamilyUsage } from "./storage";
 
+const OBJECTIVE_LABELS: Record<CommercialObjective, string> = {
+  lead_generation: "generación de contactos", brand_authority: "autoridad de marca",
+  product_launch: "lanzamiento", technical_education: "educación técnica", direct_response: "respuesta directa",
+};
+const AUDIENCE_LABELS: Record<TargetAudience, string> = {
+  founders_ceos: "fundadores y dirección", ctos_engineers: "equipos de ingeniería",
+  operations_directors: "dirección de operaciones", agency_owners: "agencias",
+};
+
 export interface CreativeBriefInput {
   format: ContentFormat;
   topic: string;
@@ -24,6 +33,8 @@ export interface CreativeBriefInput {
   tone?: CommunicationTone;
   manualFamilyId?: VisualFamilyId;
   existingContent?: Partial<StructuredContent>;
+  /** Limit recommendations to renderers available in the consuming editor. */
+  availableFamilyIds?: readonly VisualFamilyId[];
 }
 
 export class CreativeDirectorEngine {
@@ -32,15 +43,18 @@ export class CreativeDirectorEngine {
    * and generates 2-3 contrasted visual proposals for the user.
    */
   public generateProposals(brief: CreativeBriefInput): CreativeProposal[] {
-    const candidates = getFamiliesByFormat(brief.format);
+    const candidates = getFamiliesByFormat(brief.format).filter(
+      (family) => !brief.availableFamilyIds || brief.availableFamilyIds.includes(family.id)
+    );
     const recentUsage = getRecentFamilyUsage(brief.format, 4);
 
     // If a manual family is specified, create proposal for that family first
     if (brief.manualFamilyId) {
       const family = getFamilyById(brief.manualFamilyId);
-      if (family) {
+      if (family && candidates.some((candidate) => candidate.id === family.id)) {
         return [this.buildProposal(family, brief, 99, "Selección manual por el usuario")];
       }
+      return [];
     }
 
     // Score all candidates
@@ -51,13 +65,13 @@ export class CreativeDirectorEngine {
       // 1. Objective match (+25)
       if (family.recommendedObjectives.includes(brief.objective)) {
         score += 25;
-        rationaleParts.push(`Alineado con el objetivo "${brief.objective}"`);
+        rationaleParts.push(`Alineado con el objetivo de ${OBJECTIVE_LABELS[brief.objective]}`);
       }
 
       // 2. Audience match (+20)
       if (family.recommendedAudiences.includes(brief.audience)) {
         score += 20;
-        rationaleParts.push(`Óptimo para audiencia "${brief.audience}"`);
+        rationaleParts.push(`Recomendado para ${AUDIENCE_LABELS[brief.audience]}`);
       }
 
       // 3. Complexity heuristic
@@ -142,14 +156,6 @@ export class CreativeDirectorEngine {
         ? "split"
         : layouts[variantIndex % layouts.length];
 
-    const heroElements: ArtDirectionConfig["composition"]["heroElement"][] = [
-      "typography",
-      "mockup",
-      "geometric_shape",
-      "chart",
-      "code_window",
-    ];
-
     let heroElement: ArtDirectionConfig["composition"]["heroElement"] = "typography";
     if (family.id.includes("interface") || family.id.includes("conversation")) {
       heroElement = "mockup";
@@ -162,7 +168,7 @@ export class CreativeDirectorEngine {
     return {
       visualFamilyId: family.id,
       composition: {
-        layout,
+        layout: family.id === "C01_infinite_canvas" ? "panoramic" : layout,
         density: brief.complexity === "complex" ? "dense" : "spacious",
         heroElement,
       },
@@ -206,14 +212,15 @@ export class CreativeDirectorEngine {
     brief: CreativeBriefInput
   ): StructuredContent {
     // If existing content was passed (e.g. user editing and switching family), preserve it!
-    if (brief.existingContent && brief.existingContent.title) {
+    if (brief.existingContent) {
       return {
-        eyebrow: brief.existingContent.eyebrow || "LINDEV AI STUDIO",
-        title: brief.existingContent.title,
+        ...brief.existingContent,
+        eyebrow: brief.existingContent.eyebrow ?? "LINDEV AI STUDIO",
+        title: brief.existingContent.title ?? brief.topic,
         subtitle: brief.existingContent.subtitle,
-        bodyText: brief.existingContent.bodyText || "",
-        badge: brief.existingContent.badge || `${family.code} // LINDEV ARCHITECTURE`,
-        ctaText: brief.existingContent.ctaText || "Descubre más en lindev.ai",
+        bodyText: brief.existingContent.bodyText ?? "",
+        badge: brief.existingContent.badge ?? "INGENIERÍA APLICADA",
+        ctaText: brief.existingContent.ctaText ?? "Descubre más en lindev.ai",
         dataPoints: brief.existingContent.dataPoints,
         slides: brief.existingContent.slides,
       };
@@ -230,11 +237,6 @@ export class CreativeDirectorEngine {
         "Diseñamos flujos de software y agentes de inteligencia artificial que ejecutan procesos complejos con memoria persistente y validación automática.",
       badge: `${family.code} // ${family.name.toUpperCase()}`,
       ctaText: "Explora la arquitectura en lindev.ai",
-      dataPoints: [
-        { label: "Latencia de Ejecución", value: "<1.2", unit: "seg" },
-        { label: "Aislamiento de Código", value: "100%", unit: "Worktrees" },
-        { label: "Capas de Memoria", value: "L0 - L3", unit: "Persistente" },
-      ],
       slides: [
         {
           slideNumber: 1,

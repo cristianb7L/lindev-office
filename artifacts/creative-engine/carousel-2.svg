@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350" viewBox="0 0 1080 1350" role="img" aria-label="Conecta el conocimiento." style="display:block;width:100%;height:auto;font-family:Montserrat,Arial,sans-serif">
+    <defs><linearGradient id="slide1-bg" x2="0" y2="1"><stop stop-color="#0E0E22"/><stop offset="1" stop-color="#05050F"/></linearGradient>
+    <linearGradient id="slide1-brand" x2="1" y2="1"><stop stop-color="#00C2FF"/><stop offset="1" stop-color="#7B2FFF"/></linearGradient>
+    <radialGradient id="slide1-glow"><stop stop-color="#7B2FFF" stop-opacity="0.375"/><stop offset="1" stop-color="#7B2FFF" stop-opacity="0"/></radialGradient></defs>
+    <rect width="1080" height="1350" fill="url(#slide1-bg)"/><ellipse cx="1620" cy="600" rx="3000" ry="1100" fill="url(#slide1-glow)"/>
+    
+    <g transform="translate(74 48) scale(0.75)"><path d="M32 4 L36 28 L60 32 L36 36 L32 60 L28 36 L4 32 L28 28 Z" fill="url(#slide1-brand)"/></g><text x="140" y="82" fill="#ffffff" font-size="24" font-weight="300" letter-spacing="6.7">LINDEV</text><text x="140" y="112" fill="#a5a5cf" font-family="'JetBrains Mono',monospace" font-size="20" letter-spacing="2">AI STUDIO</text><text x="810" y="82" fill="#a5a5cf" font-family="'JetBrains Mono',monospace" font-size="20" letter-spacing="2">@lindev.ai</text><g transform="translate(-1080 0)">
+      <path d="M0 780 C280 780 240 1020 540 1020 S820 780 1080 780 C1360 780 1320 1020 1620 1020 S1900 780 2160 780 C2440 780 2400 1020 2700 1020 S2980 780 3240 780 C3520 780 3480 1020 3780 1020 S4060 780 4320 780 C4600 780 4560 1020 4860 1020 S5140 780 5400 780" fill="none" stroke="#00C2FF" stroke-width="4"/>
+      <path d="M0 820 H5400" stroke="#7B2FFF" opacity=".6"/></g>
+      <text fill="#00C2FF" font-size="23" font-weight="500" text-anchor="start" letter-spacing="0"><tspan x="80" y="228">DALE CONTEXTO</tspan></text>
+      <text fill="#ffffff" font-size="81.89999999999999" font-weight="700" text-anchor="start" letter-spacing="0"><tspan x="80" y="391.9">Conecta el</tspan><tspan x="80" y="490.17999999999995">conocimiento.</tspan></text>
+      <circle cx="540" cy="875" r="128" fill="#08081A" stroke="#00C2FF" stroke-width="2"/>
+      <circle cx="540" cy="875" r="108" fill="none" stroke="#7B2FFF"/>
+      <text fill="#ffffff" font-size="98" font-weight="300" text-anchor="middle" letter-spacing="0"><tspan x="540" y="908">02</tspan></text>
+      <text fill="#b7b7d5" font-size="28" font-weight="400" text-anchor="start" letter-spacing="0"><tspan x="80" y="1108">Organiza las fuentes y determina qué información</tspan><tspan x="80" y="1141.6">necesita cada tarea.</tspan></text>
+      <text fill="#00C2FF" font-size="21" font-weight="500" text-anchor="start" letter-spacing="0"><tspan x="720" y="741">CONTEXTO</tspan></text>
+      <text x="80" y="740" fill="#00C2FF" font-family="'JetBrains Mono',monospace" font-size="20" letter-spacing="2">2 / 5</text>
+      <text x="790" y="1200" fill="#a5a5cf" font-family="'JetBrains Mono',monospace" font-size="20" letter-spacing="2">CONTINÚA →</text><path d="M80 1238 H1000" stroke="#ffffff" opacity=".15"/><text x="80" y="1285" fill="#a5a5cf" font-family="'JetBrains Mono',monospace" font-size="20" letter-spacing="2">LINDEV AI STUDIO</text><text x="810" y="1285" fill="#00C2FF" font-family="'JetBrains Mono',monospace" font-size="20" letter-spacing="2">lindev.ai ↗</text></svg>
