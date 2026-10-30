@@ -149,6 +149,8 @@
           btnDryRun.disabled = true;
           btnDryRun.textContent = "Procesando&#8230;";
           ocultarResultado();
+          resultado.classList.remove("hidden");
+          resultado.innerHTML = '<span class="warn">Enviando dry-run al servidor&#8230;</span>';
           try {
             var texto = await selectedFile.text();
             var fileJson;
@@ -167,11 +169,15 @@
               },
               body: JSON.stringify(cuerpo),
             });
-            var datos = await jsonOf(r);
+            var datos;
+            try { datos = await jsonOf(r); } catch (e) { throw new Error("respuesta no es JSON válido (" + r.status + ")"); }
             if (!r.ok) {
               throw new Error("el servidor respondió " + r.status + ": " + (datos.error || JSON.stringify(datos)));
             }
-            var claves = datos.keys || [];
+            if (!datos || typeof datos !== "object" || !Array.isArray(datos.perKey)) {
+              throw new Error("respuesta inesperada: falta la lista perKey de tablas");
+            }
+            var claves = datos.perKey;
             var filas = claves.map(function (k) {
               return '<tr><td>' + escapeHtml(String(k.key)) + '</td>' +
                      '<td>' + Number(k.total || 0) + '</td>' +
@@ -185,7 +191,11 @@
             var totalIdentical = claves.reduce(function (s, k) { return s + Number(k.identical || 0); }, 0);
             var totalOverwritten = claves.reduce(function (s, k) { return s + Number(k.overwritten || 0); }, 0);
             var clase = totalConflicts > 0 ? "warn" : "ok";
+            var mensajeExito = totalInserts > 0 && totalConflicts === 0
+              ? "&#10003; Dry-run completado: " + totalInserts + " inserciones previstas, sin escrituras en D1."
+              : "&#9888; Dry-run completado con advertencias.";
             mostrarResultado(
+              '<p class="pin ' + clase + '">' + escapeHtml(mensajeExito) + ' Modo: dry-run. No se escribieron datos en D1.</p>' +
               '<div class="row">' +
               '<div class="stat"><div class="v">' + totalInserts + '</div><div class="l">inserciones previstas</div></div>' +
               '<div class="stat"><div class="v">' + totalIdentical + '</div><div class="l">registros idénticos (sin acción)</div></div>' +
@@ -194,8 +204,7 @@
               '</div>' +
               '<table style="width:100%;border-collapse:collapse;margin-top:10px;font-size:12px;">' +
               '<thead><tr><th style="text-align:left">tabla</th><th style="text-align:right">total</th><th style="text-align:right">insertar</th><th style="text-align:right">idénticos</th><th style="text-align:right">conflictos</th><th style="text-align:right">sobrescribir</th></tr></thead>' +
-              '<tbody>' + filas + '</tbody></table>' +
-              '<p class="pin ' + clase + '">Modo: dry-run. No se escribieron datos en D1. Revise la tabla antes de solicitar un apply.</p>'
+              '<tbody>' + filas + '</tbody></table>'
             );
           } catch (err) {
             mostrarResultado('<span class="deny">✘ Error: ' + escapeHtml(String(err.message || err)) + '</span>');

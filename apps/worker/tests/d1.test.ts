@@ -21,6 +21,7 @@ import { type SessionClaims, issueSession } from "../src/session";
 // Helper en CommonJS a propósito (el loader de Node 22 detecta .ts como ESM).
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { LocalD1Database } = require("./sqlite-local.cjs");
+import { syntheticBackup } from "./fixtures/synthetic";
 
 // ── Entorno de prueba ──────────────────────────────────────────────────────
 
@@ -465,4 +466,40 @@ test("presencia de relaciones: contenidos vinculan campaña+diseño tras restore
   assert.deepEqual((designBody.record.artDirection as Record<string, unknown>).composition, {
     layout: "hero", density: "media", heroElement: "estrella",
   });
+});
+
+// ── Regresión: endpoint /api/v1/import devuelve perKey (no keys) ──
+
+test("import dry-run devuelve perKey con 4 entradas y contadores correctos", async () => {
+  const db = LocalD1Database.fromMigrations();
+  const env = envFor(db);
+  const session = await sessionFor();
+  const file = await syntheticBackup("reg-perkey");
+
+  const dry = await call(env, "POST", "/api/v1/import", session, { file, mode: "dry-run" });
+  assert.equal(dry.status, 200);
+  const body = await dry.json() as { ok: boolean; mode: string; perKey: Array<{ key: string; inserted: number; identical: number; conflicts: number; overwritten: number; total: number }>; imported: number };
+  assert.equal(body.ok, true);
+  assert.equal(body.mode, "dry-run");
+  assert.equal(body.perKey.length, 4, "debe haber 4 entradas (una por tabla)");
+
+  const claves = new Map(body.perKey.map((k) => [k.key, k]));
+  assert.ok(claves.has("lindev_marketing_campaigns"), "campaigns");
+  assert.ok(claves.has("lindev_creative_designs"), "designs");
+  assert.ok(claves.has("lindev_marketing_contents"), "contents");
+  assert.ok(claves.has("lindev_creative_history"), "history");
+
+  for (const k of body.perKey) {
+    assert.equal(k.inserted, 1, k.key + " debe tener 1 inserción prevista");
+    assert.equal(k.identical, 0, k.key + " no debe tener idénticos");
+    assert.equal(k.conflicts, 0, k.key + " no debe tener conflictos");
+    assert.equal(k.overwritten, 0, k.key + " no debe tener sobrescrituras");
+    assert.equal(k.total, 1, k.key + " total debe ser 1");
+  }
+
+  assert.equal(body.imported, 4, "total importado debe ser 4");
+
+  // dry-run no escribe nada
+  const counts = (await (await call(env, "GET", "/api/v1/summary", session)).json() as { counts: Record<string, number> }).counts;
+  assert.deepEqual(counts, { campaigns: 0, contents: 0, designs: 0, history: 0 }, "dry-run no debe escribir en D1");
 });
