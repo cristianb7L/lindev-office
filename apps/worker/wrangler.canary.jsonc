@@ -26,10 +26,14 @@
   // workers.dev explícito: permite probar el canario SIN tocar DNS.
   "workers_dev": true
 
-  // ── Fase 2: binding D1 (requiere database_id real tras `wrangler d1 create`) ──
-  // "d1_databases": [
-  //   { "binding": "DB", "database_name": "lindev-office-d1", "database_id": "<id>" }
-  // ]
+  // ── Fase 2: binding D1 (BD gratuita creada 2026-10-30, región ENAM, plan Free) ──
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lindev-office-d1",
+      "database_id": "01a12880-1909-428c-97a0-8c2fb7d563c7"
+    }
+  ],
 
   // ── IDENTIFICADORES PÚBLICOS (verificados contra el despliegue vivo y la API
   // pública de GitHub: OWNER id = 262129558 → login cristianb7L). GH_CLIENT_ID
