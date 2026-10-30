@@ -215,3 +215,29 @@ test("csrf: jti criptográficamente seguro y sin exposición de credenciales", a
   // La cookie de sesión no expone el jti directamente.
   assert.ok(!issued1.cookie.includes(issued1.csrfValue), "la sesión no debe contener el jti crudo");
 });
+
+// ── 9) Estructura HTML del canario: archivo nunca activa logout/OAuth ──
+
+test("html: selector de archivo no está anidado dentro del botón de logout", async () => {
+  const { readFileSync } = await import("node:fs");
+  const html = readFileSync(
+    "/Users/cristianbeltran/Projects/lindev-office/apps/worker/canary/index.html",
+    "utf8",
+  );
+
+  // El botón de logout debe cerrarse con </button>, nunca con </div>.
+  const logoutButtonOpen = html.indexOf('<button id="logoutBtn"');
+  assert.ok(logoutButtonOpen >= 0, "debe existir el botón de logout");
+  const logoutButtonClose = html.indexOf("</button>", logoutButtonOpen);
+  const logoutDivClose = html.indexOf("</div>", logoutButtonOpen);
+  assert.ok(logoutButtonClose >= 0, "el botón de logout debe cerrarse con </button>");
+  assert.ok(
+    logoutDivClose === -1 || logoutDivClose > logoutButtonClose,
+    "no debe haber </div> cerrando el botón de logout antes de </button>",
+  );
+
+  // El input de archivo no debe estar anidado dentro del botón de logout:
+  // entre la apertura del button logout y su cierre </button> no debe haber <input type="file".
+  const buttonSegment = html.slice(logoutButtonOpen, logoutButtonClose + "</button>".length);
+  assert.ok(!buttonSegment.includes('<input type="file"'), "el input de archivo no debe estar dentro del botón de logout");
+});
