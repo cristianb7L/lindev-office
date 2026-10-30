@@ -181,6 +181,10 @@ importers:
         version: 5.105.3
 
   apps/worker:
+    dependencies:
+      '@office/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20261029.1
