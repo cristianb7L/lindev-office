@@ -1,0 +1,45 @@
+// Configuración del Worker de LinDev Office (OPCIÓN A: Workers Static Assets).
+//
+// SEGURIDAD Y COSTO:
+// - Este Worker se despliega SOLO con autorización explícita de Cristian.
+// - No se activan suscripciones: Free plan de Workers (100k req/día, 5 crons/cuenta).
+// - El acceso Público está protegido por Cloudflare Access (otra pieza, no este archivo).
+// - media.lindev.lat será OTRO Worker separado y público (solo archivos multimedia,
+//   sin D1); live en una fase posterior revisada.
+//
+// PRUEBAS LOCALES:
+//   pnpm --filter lindev-office-worker dev:assets
+//   (requiere haber construido apps/web una vez: `pnpm --filter web build`)
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // TODO(desplegar): añadir prefijo con cuenta real; el nombre NO debe exponer datos.
+  "name": "lindev-office",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-29",
+
+  // Assets estáticos del frontend (output:"export" de Next.js) — requests
+  // a assets son gratis e ilimitados en Free.
+  // run_worker_first: el Worker SIEMPRE se ejecuta primero en /api/* —
+  // allí se valida la identidad Access en auth.ts; nunca assets-first.
+  "assets": {
+    "directory": "../web/out",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/api"]
+  },
+
+  // Cron para AutoPublish: 0 17 * * *  →  12:00 p.m. Bogotá (COT = UTC-5, sin DST).
+  // 1 de los 5 crons disponibles por cuenta en Free.
+  // En Fase 0 este handler corre en modo dry-run (NO publica nada).
+  "triggers": {
+    "crons": ["0 17 * * *"]
+  }
+
+  // BINDINGS PENDIENTES (Fase 2, con comentario previo y aprobación):
+  // [[d1_databases]]
+  // binding = "DB"
+  // database_name = "lindev-office-d1"
+  // database_id = "<se crea con wrangler d1 create — gratis, sin billing>"
+  //
+  // [vars] / [secrets]: NUNCA poner tokens reales aqui. Los secretos de Meta
+  // se cargan con `wrangler secret put` (fuera del repo y del frontend).
+}

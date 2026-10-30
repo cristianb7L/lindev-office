@@ -1,0 +1,18 @@
+{
+  "name": "lindev-office-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Worker privado de LinDev Office: API + assets estáticos de apps/web + Cron de AutoPublish. USD 0, sin suscripciones activadas.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:assets": "pnpm --dir ../web build && wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261029.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.156.0"
+  }
+}
