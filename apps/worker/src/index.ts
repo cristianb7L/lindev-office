@@ -304,9 +304,16 @@ function json(status: number, body: unknown): Response {
   });
 }
 
-function responseWithCookies(base: Response, setCookies: string[]): Response {
-  for (const setCookie of setCookies) base.headers.append("Set-Cookie", setCookie);
-  return base;
+function responseWithCookies(
+    base: Response,
+    setCookies: string[],
+    extraHeaders: Record<string, string> = {},
+): Response {
+    for (const setCookie of setCookies) base.headers.append("Set-Cookie", setCookie);
+    for (const [key, value] of Object.entries(extraHeaders)) {
+        base.headers.append(key, value);
+    }
+    return base;
 }
 
 function redirect(location: string, setCookies: string[] = []): Response {
@@ -451,9 +458,33 @@ async function handleAuthRoutes(request: Request, url: URL, env: Env): Promise<R
   }
 
   // GET /api/auth/csrf → devuelve el token doble-submit (cookie no HttpOnly).
+  // Requiere sesión válida y propietario autorizado. Nunca expone la sesión ni
+  // el secreto; solo devuelve el jti de la sesión como token CSRF y reestablece
+  // la cookie ldev_csrf cuando falte.
   if (path === "/api/auth/csrf" && request.method === "GET") {
-    const cookies = parseCookieHeader(request.headers.get("cookie"));
-    return json(200, { ok: true, token: cookies[CSRF_COOKIE] ?? null });
+    if (!env.SESSION_SECRET) {
+      return json(503, { ok: false, error: "autenticación no configurada" });
+    }
+    const session = await extractSessionClaims(request, env.SESSION_SECRET);
+    if (!session) {
+      return json(401, { ok: false, error: "sesión requerida" });
+    }
+    if (!env.OWNER_GITHUB_ID?.trim()) {
+      return json(503, { ok: false, error: "propietario no configurado" });
+    }
+    if (session.id !== env.OWNER_GITHUB_ID.trim()) {
+      return json(403, { ok: false, error: "acceso denegado" });
+    }
+    const csrfCookie = serializeCookie(CSRF_COOKIE, session.jti, {
+      maxAge: SESSION_TTL_SECONDS,
+      httpOnly: false,
+      sameSite: "Lax",
+    });
+    return responseWithCookies(
+      json(200, { ok: true, token: session.jti }),
+      [csrfCookie],
+      { "cache-control": "no-store" },
+    );
   }
 
   // POST /api/auth/logout → exige sesión + CSRF; borra cookies.
