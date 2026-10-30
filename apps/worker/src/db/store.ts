@@ -417,10 +417,10 @@ export async function appendHistory(store: OwnerStore, input: HistoryEntryRecord
   if (existing !== null) return { created: false, dedupeKey };
   await store.db
     .prepare(
-      `INSERT INTO creative_history (owner_id, format, family_id, timestamp, dedupe_key, data)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO creative_history (owner_id, format, family_id, timestamp, dedupe_key, source, data)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(store.ownerId, record.format ?? "", record.familyId ?? "", record.timestamp ?? 0, dedupeKey, JSON.stringify(record))
+    .bind(store.ownerId, record.format ?? "", record.familyId ?? "", record.timestamp ?? 0, dedupeKey, "api", JSON.stringify(record))
     .run();
   return { created: true, dedupeKey };
 }
@@ -506,9 +506,9 @@ export async function integrityReport(store: OwnerStore): Promise<IntegrityIssue
   await orphanQuery("contents", "design_id", "designs");
   await orphanQuery("designs", "campaign_id", "campaigns");
 
-  const jsonQuery = async (table: string): Promise<void> => {
+  const jsonQuery = async (table: string, idColumn = "id"): Promise<void> => {
     const rows = await store.db
-      .prepare("SELECT id, data FROM " + table + " WHERE owner_id = ?")
+      .prepare(`SELECT ${idColumn} AS id, data FROM ${table} WHERE owner_id = ?`)
       .bind(store.ownerId)
       .all();
     for (const row of rows.results) {
@@ -523,7 +523,7 @@ export async function integrityReport(store: OwnerStore): Promise<IntegrityIssue
   await jsonQuery("campaigns");
   await jsonQuery("contents");
   await jsonQuery("designs");
-  await jsonQuery("creative_history");
+  await jsonQuery("creative_history", "seq");
 
   return issues;
 }

@@ -89,6 +89,7 @@ export function sliceArrayElements(raw: string): string[] {
       depth -= 1;
       continue;
     }
+    if (ch === ",") continue; // separador entre elementos (profundidad 1)
     if (depth === 1 && !/\s/.test(ch)) {
       nonWhitespaceSeen = true; // elementos no-objeto: detectado, se rechaza abajo
     }
@@ -252,11 +253,18 @@ export async function planImport(
       .bind(store.ownerId)
       .all();
     const existing = new Set(existingRows.results.map((row) => String(row.dedupe_key)));
+    const seenInFile = new Set<string>();
     elements.forEach((data) => {
       const record = JSON.parse(data) as HistoryEntryRecord;
       const dedupeKey = `${record.format}|${record.familyId}|${record.timestamp}`;
-      if (existing.has(dedupeKey)) historyPlan.identical.push({ id: dedupeKey });
-      else historyPlan.inserts.push({ id: dedupeKey, data, record: record as unknown as Record<string, unknown>, index: -1 });
+      if (existing.has(dedupeKey) || seenInFile.has(dedupeKey)) {
+        // Duplicado contra D1 o entre elementos del propio archivo: nunca se
+        // inserta dos veces (evita violar UNIQUE dentro del batch).
+        historyPlan.identical.push({ id: dedupeKey });
+      } else {
+        historyPlan.inserts.push({ id: dedupeKey, data, record: record as unknown as Record<string, unknown>, index: -1 });
+      }
+      seenInFile.add(dedupeKey);
     });
   }
   keys.push(historyPlan);
@@ -317,7 +325,7 @@ export async function applyImport(store: OwnerStore, plan: ImportPlan, mode: "dr
         const record = JSON.parse(item.data) as HistoryEntryRecord;
         statements.push(
           bindable
-            .prepare("INSERT INTO creative_history (owner_id, format, family_id, timestamp, dedupe_key, data) VALUES (?, ?, ?, ?, ?, ?)")
+            .prepare("INSERT INTO creative_history (owner_id, format, family_id, timestamp, dedupe_key, source, data) VALUES (?, ?, ?, ?, ?, 'backup', ?)")
             .bind(store.ownerId, record.format ?? "", record.familyId ?? "", record.timestamp ?? 0, item.id, item.data),
         );
       } else if (config) {
