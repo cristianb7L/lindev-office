@@ -11,15 +11,15 @@
 //   pnpm --filter lindev-office-worker dev:assets
 //   (requiere haber construido apps/web una vez: `pnpm --filter web build`)
 //
-// AISLAMIENTO DEL CANARIO:
+// AISLAMIENTO DEL CANARIO (OBLIGATORIO):
 // - Este Worker se llama "lindev-office" (producción), DISTINTO de
 //   "lindev-office-canary" (canario de diagnóstico, wrangler.canary.jsonc).
-// - Ambas bases apuntan al mismo database_id de D1 Free
-//   (lindev-office-d1, 01a12880-1909-428c-97a0-8c2fb7d563c7, región ENAM).
-//   DECISIÓN PENDIENTE (Fase 3.2): ¿producción y canario comparten la misma
-//   base D1 o se crea una base D1 separada para producción? Mientras no se
-//   resuelva, la configuración referencia la base existente del canario con
-//   comentarios explícitos; no se crea ningún recurso nuevo.
+// - wrangler.canary.jsonc y su base "lindev-office-d1" permanecen INTACTOS.
+// - La base de producción es "lindev-office-prod-d1" y NO existe todavía.
+// - EL database_id ABAJO ES UN PLACEHOLDER INVÁLIDO a propósito: impide que
+//   wrangler desplegue accidentalmente contra la base del canario.
+// - No crear base D1, no aplicar migraciones, no cambiar recursos remotos
+//   hasta que se apruebe explícitamente la Fase 3.3.
 //
 // PRIVACIDAD DE RUTAS:
 // - run_worker_first = true: TODA request (estática y API) pasa por el Worker.
@@ -63,24 +63,32 @@
     "crons": []
   },
 
-  // ── Fase 2/3.1: binding D1 (base D1 Free existente, región ENAM, plan Free) ──
-  // DECISIÓN PENDIENTE (Fase 3.2): aislamiento de base entre producción y canario.
-  // Mientras tanto, referencia la base existente sin crear recurso nuevo.
+  // ── Fase 3.2.1: binding D1 de producción (BASE PENDIENTE DE CREACIÓN) ──
+  // database_name: lindev-office-prod-d1 (no existe todavía).
+  // database_id: PLACEHOLDER INVÁLIDO a propósito. No es el ID del canario
+  // (01a12880-1909-428c-97a0-8c2fb7d563c7) ni ningún ID real. Esto impide
+  // que wrangler despliegue contra la base equivocada.
+  // DECISIÓN PENDIENTE (Fase 3.3): crear la base con `wrangler d1 create`
+  // y reemplazar este placeholder con el database_id real.
+  // No se crea ningún recurso D1 en esta subfase.
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "lindev-office-d1",
-      "database_id": "01a12880-1909-428c-97a0-8c2fb7d563c7",
+      "database_name": "lindev-office-prod-d1",
+      "database_id": "__PENDING_PROD_D1_DATABASE_ID__",
       "migrations_dir": "migrations"
     }
   ],
 
-  // ── IDENTIFICADORES PÚBLICOS (verificados contra el despliegue vivo y la API
-  // pública de GitHub: OWNER id = 262129558 → login cristianb7L). GH_CLIENT_ID
-  // es público por diseño. Las SECRETS quedan prohibidas en este archivo:
-  // no repetir `wrangler secret put` para SESSION_SECRET/GH_CLIENT_SECRET.
+  // ── IDENTIFICADORES PÚBLICOS DE PRODUCCIÓN ──
+  // OWNER_GITHUB_ID = 262129558 (cristianb7L) — mismo propietario que el canario.
+  // GH_CLIENT_ID: PLACEHOLDER de producción. La aplicación OAuth de producción
+  // se registrará por separado (Fase 3.3) con su propio Client ID y callback
+  // en la URL del Worker lindev-office. NO reutilizar el Client ID del canario.
+  // GH_CLIENT_SECRET y SESSION_SECRET quedan prohibidos aquí: se configuran con
+  // `wrangler secret put` fuera del repo y del frontend.
   "vars": {
-    "GH_CLIENT_ID": "Ov23lieK35EJK2F6eVoS",
+    "GH_CLIENT_ID": "__PENDING_PROD_GH_CLIENT_ID__",
     "OWNER_GITHUB_ID": "262129558"
   },
 
