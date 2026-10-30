@@ -10,6 +10,7 @@
     "test:creative": "node --require ./tests/register-typescript.cjs --test tests/creative-engine.test.ts",
     "test:marketing": "node --require ./tests/register-typescript.cjs --test tests/marketing-bridge.test.ts",
     "test:backup": "node --require ./tests/register-typescript.cjs --test tests/backup.test.ts",
+    "test:api-adapters": "node --require ./tests/register-typescript.cjs --test tests/api-adapters.test.ts",
     "previews:creative": "node --require ./tests/register-typescript.cjs tests/generate-creative-previews.ts"
   },
   "dependencies": {
