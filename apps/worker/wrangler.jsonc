@@ -1,18 +1,44 @@
-// Configuración del Worker de LinDev Office (OPCIÓN A: Workers Static Assets).
+// Configuración del Worker de LinDev Office (PRODUCCIÓN).
 //
 // SEGURIDAD Y COSTO:
 // - Este Worker se despliega SOLO con autorización explícita de Cristian.
 // - No se activan suscripciones: Free plan de Workers (100k req/día, 5 crons/cuenta).
-// - El acceso Público está protegido por Cloudflare Access (otra pieza, no este archivo).
+// - El acceso público está protegido por Cloudflare Access (otra pieza, no este archivo).
 // - media.lindev.lat será OTRO Worker separado y público (solo archivos multimedia,
 //   sin D1); live en una fase posterior revisada.
 //
 // PRUEBAS LOCALES:
 //   pnpm --filter lindev-office-worker dev:assets
 //   (requiere haber construido apps/web una vez: `pnpm --filter web build`)
+//
+// AISLAMIENTO DEL CANARIO:
+// - Este Worker se llama "lindev-office" (producción), DISTINTO de
+//   "lindev-office-canary" (canario de diagnóstico, wrangler.canary.jsonc).
+// - Ambas bases apuntan al mismo database_id de D1 Free
+//   (lindev-office-d1, 01a12880-1909-428c-97a0-8c2fb7d563c7, región ENAM).
+//   DECISIÓN PENDIENTE (Fase 3.2): ¿producción y canario comparten la misma
+//   base D1 o se crea una base D1 separada para producción? Mientras no se
+//   resuelva, la configuración referencia la base existente del canario con
+//   comentarios explícitos; no se crea ningún recurso nuevo.
+//
+// PRIVACIDAD DE RUTAS:
+// - run_worker_first = true: TODA request (estática y API) pasa por el Worker.
+// - /api/health y /api/auth/* son los únicos endpoints públicos.
+// - Toda ruta privada requiere sesión válida + OWNER_GITHUB_ID (implementado
+//   en src/index.ts, no depende del layout de Next.js).
+// - preview_urls = false: no se exponen URLs de preview sin gate de sesión.
+// - triggers.crons = []: AutoPublish deshabilitado hasta nueva fase.
+//
+// CRON (documentado, NO activo):
+//   0 17 * * * → 12:00 p.m. Bogotá (COT = UTC-5, sin DST).
+//   Se reactiva en una fase posterior con revisión explícita.
+//
+// BINDINGS PENDIENTES:
+// [[d1_databases]] — configurado abajo (base D1 Free existente, sin crear recurso nuevo).
+// [vars] / [secrets]: NUNCA poner tokens reales aquí. Los secretos se cargan con
+// `wrangler secret put` (fuera del repo y del frontend).
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // TODO(desplegar): añadir prefijo con cuenta real; el nombre NO debe exponer datos.
   "name": "lindev-office",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-29",
@@ -31,19 +57,32 @@
   // de sesión propio. Se reactivan solo cuando tengan el mismo control.
   "preview_urls": false,
 
-  // Cron para AutoPublish: 0 17 * * *  →  12:00 p.m. Bogotá (COT = UTC-5, sin DST).
-  // 1 de los 5 crons disponibles por cuenta en Free.
-  // En Fase 0 este handler corre en modo dry-run (NO publica nada).
+  // Cron para AutoPublish: DESHABILITADO en esta fase.
+  // Se configura triggers.crons = [] hasta que se autorice su activación.
   "triggers": {
-    "crons": ["0 17 * * *"]
-  }
+    "crons": []
+  },
 
-  // BINDINGS PENDIENTES (Fase 2, con comentario previo y aprobación):
-  // [[d1_databases]]
-  // binding = "DB"
-  // database_name = "lindev-office-d1"
-  // database_id = "<se crea con wrangler d1 create — gratis, sin billing>"
-  //
-  // [vars] / [secrets]: NUNCA poner tokens reales aqui. Los secretos de Meta
-  // se cargan con `wrangler secret put` (fuera del repo y del frontend).
+  // ── Fase 2/3.1: binding D1 (base D1 Free existente, región ENAM, plan Free) ──
+  // DECISIÓN PENDIENTE (Fase 3.2): aislamiento de base entre producción y canario.
+  // Mientras tanto, referencia la base existente sin crear recurso nuevo.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lindev-office-d1",
+      "database_id": "01a12880-1909-428c-97a0-8c2fb7d563c7",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // ── IDENTIFICADORES PÚBLICOS (verificados contra el despliegue vivo y la API
+  // pública de GitHub: OWNER id = 262129558 → login cristianb7L). GH_CLIENT_ID
+  // es público por diseño. Las SECRETS quedan prohibidas en este archivo:
+  // no repetir `wrangler secret put` para SESSION_SECRET/GH_CLIENT_SECRET.
+  "vars": {
+    "GH_CLIENT_ID": "Ov23lieK35EJK2F6eVoS",
+    "OWNER_GITHUB_ID": "262129558"
+  },
+
+  // Desplegar exclusivamente este Worker, después de aprobar el cambio.
 }
