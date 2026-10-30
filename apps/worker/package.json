@@ -8,6 +8,7 @@
     "dev:assets": "pnpm --dir ../web build && wrangler dev",
     "typecheck": "tsc --noEmit",
     "test:auth": "node --require ../web/tests/register-typescript.cjs --test tests/auth.test.ts",
+    "test": "node --require ../web/tests/register-typescript.cjs --test tests/auth.test.ts tests/github-auth.test.ts",
     "deploy": "wrangler deploy",
     "deploy:canary": "wrangler deploy -c wrangler.canary.jsonc"
   },

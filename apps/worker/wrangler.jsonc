@@ -19,13 +19,17 @@
 
   // Assets estáticos del frontend (output:"export" de Next.js) — requests
   // a assets son gratis e ilimitados en Free.
-  // run_worker_first: el Worker SIEMPRE se ejecuta primero en /api/* —
-  // allí se valida la identidad Access en auth.ts; nunca assets-first.
+  // run_worker_first=true: TODA request pasa por el worker; el estático solo
+  // se sirve tras validar sesión (auth GitHub), incluidas previews y dominios.
   "assets": {
     "directory": "../web/out",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*", "/api"]
+    "run_worker_first": true
   },
+
+  // Preview URLs deshabilitadas: expondrían -preview*.workers.dev sin el gate
+  // de sesión propio. Se reactivan solo cuando tengan el mismo control.
+  "preview_urls": false,
 
   // Cron para AutoPublish: 0 17 * * *  →  12:00 p.m. Bogotá (COT = UTC-5, sin DST).
   // 1 de los 5 crons disponibles por cuenta en Free.
