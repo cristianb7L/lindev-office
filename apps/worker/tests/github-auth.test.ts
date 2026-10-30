@@ -257,7 +257,7 @@ test("callback con state válido + identity del owner emite sesión (identity SI
     assert.match(session, /SameSite=Lax/);
 
     const claims = await extractSessionClaims(
-      new Request(HOST, { headers: { cookie: `ldev_session=${session}` } }),
+      new Request(HOST, { headers: { cookie: `ldev_session=${valueOf(session)}` } }),
       SECRET,
     );
     assert.ok(claims);
