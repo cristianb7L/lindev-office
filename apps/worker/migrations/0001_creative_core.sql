@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS creative_history (
   -- id compuesto irremplazable: doble inserción exacta queda prohibida por
   -- la UNIQUE (prevención de duplicados a nivel de motor).
   dedupe_key TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'api',
   data TEXT NOT NULL,
   UNIQUE (owner_id, dedupe_key)
 );
