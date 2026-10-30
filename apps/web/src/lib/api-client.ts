@@ -260,8 +260,8 @@ export class ApiClient {
 
   // ── History ──
   async listHistory(): Promise<Array<{ format: string; familyId: string; timestamp: number }>> {
-    const body = await this.request<{ ok: boolean; entries: Array<{ format: string; familyId: string; timestamp: number }> }>("/history", { method: "GET" });
-    return body.entries;
+    const body = await this.request<{ ok: boolean; entries: Array<{ record: { format: string; familyId: string; timestamp: number }; source: string }> }>("/history", { method: "GET" });
+    return body.entries.map((e) => e.record);
   }
 
   async appendHistory(entry: { format: string; familyId: string; timestamp: number }): Promise<{ ok: boolean; created: boolean }> {
