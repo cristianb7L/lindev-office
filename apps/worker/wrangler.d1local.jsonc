@@ -1,0 +1,24 @@
+// SOLO PRUEBAS LOCALES (Fase 2): binding D1 emulado por workerd en local.
+// NO usar para deploy (--dry-run rechazaría el id local). Para el canario o
+// producción, el binding D1 se agrega a wrangler.canary.jsonc SOLO con la
+// aprobación de Cristian y el database_id real de `wrangler d1 create`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lindev-office-canary",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-29",
+  "assets": {
+    "directory": "./canary",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lindev-office-d1-local",
+      // Placeholder SOLO local: wrangler nunca toca la nube con esta config.
+      "database_id": "local-dev-only-0000000000000000000000000000"
+    }
+  ],
+  "preview_urls": false
+}
