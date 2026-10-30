@@ -2,13 +2,14 @@
   "name": "lindev-office-worker",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Worker privado de LinDev Office: API + assets estáticos de apps/web + Cron de AutoPublish. USD 0, sin suscripciones activadas.",
   "scripts": {
     "dev": "wrangler dev",
     "dev:assets": "pnpm --dir ../web build && wrangler dev",
     "typecheck": "tsc --noEmit",
-    "deploy": "wrangler deploy"
+    "test:auth": "node --require ../web/tests/register-typescript.cjs --test tests/auth.test.ts",
+    "deploy": "wrangler deploy",
+    "deploy:canary": "wrangler deploy -c wrangler.canary.jsonc"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261029.1",

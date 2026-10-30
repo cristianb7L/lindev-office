@@ -17,7 +17,16 @@ export interface Env {
   ASSETS?: { fetch: typeof fetch };
   // DB?: D1Database;      // Fase 2 — con aprobación
   // MEDIA_BUCKET?: R2Bucket; // NO usado: R2 exige suscripción; medios van al media-worker público
+
+  /**
+   * Variables PÚBLICAS de Access (no secretos). Se completan tras
+   * "Protect this Worker behind Access" en el dashboard de Cloudflare.
+   */
+  TEAM_DOMAIN?: string;
+  POLICY_AUD?: string;
 }
+
+import { verifyAccessRequest } from "./auth";
 
 const API_BASE_PATH = "/api";
 
@@ -53,6 +62,34 @@ const ROUTES: ApiRoute[] = [
         }, null, 2),
         { status: 200, headers: { "content-type": "application/json; charset=utf-8" } },
       ),
+  },
+  {
+    method: "GET",
+    match: (url) => url.pathname === `${API_BASE_PATH}/whoami`,
+    handler: async ({ request, env }) => {
+      const verification = await verifyAccessRequest(request, {
+        teamDomain: env.TEAM_DOMAIN,
+        policyAud: env.POLICY_AUD,
+      });
+      if ("configPending" in verification) {
+        // Canario: mejor mensaje accionable que un 403 confuso.
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            configPending: true,
+            message: "Access conectado en el edge, pero el Worker aún no recibe TEAM_DOMAIN/POLICY_AUD.",
+          }, null, 2),
+          { status: 200, headers: { "content-type": "application/json; charset=utf-8" } },
+        );
+      }
+      if (!verification.ok) {
+        return jsonError(verification.status ?? 403, verification.reason ?? "no autorizado");
+      }
+      return new Response(
+        JSON.stringify({ ok: true, email: verification.identity?.email, verifiedAt: verification.identity?.verifiedAt }, null, 2),
+        { status: 200, headers: { "content-type": "application/json; charset=utf-8" } },
+      );
+    },
   },
 ];
 

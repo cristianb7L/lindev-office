@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>LinDev Office — prueba de protección (canario)</title>
+    <style>
+      :root { color-scheme: dark; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+             font-family: ui-monospace, "SF Mono", Menlo, monospace;
+             background: #0a0e14; color: #cfe7ff; }
+      main { max-width: 640px; padding: 32px; }
+      h1 { font-size: 15px; letter-spacing: 0.18em; color: #7dd3fc; text-transform: uppercase; }
+      .card { border: 1px solid #1e293b; border-radius: 12px; padding: 20px; margin-top: 12px;
+              background: #0d1320; font-size: 13px; line-height: 1.7; }
+      .ok { color: #4ade80; } .pend { color: #fbbf24; } .deny { color: #f87171; }
+      .pin { color: #64748b; font-size: 11px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>LinDev Office · canario de Access</h1>
+      <div class="card" id="status">Verificando sesión&#8230;</div>
+      <p class="pin">
+        Aplicación de prueba sin datos. Si puedes ver esta página sin iniciar sesión
+        en Cloudflare Access, la protección está mal configurada.
+      </p>
+      <script>
+        const el = document.getElementById("status");
+        fetch("/api/whoami", { credentials: "include" })
+          .then((r) => r.json())
+          .then((data) => {
+            if (data.ok) {
+              el.innerHTML = `<span class="ok">✔ Autenticado por Access</span><br/>Correo: <b>${data.email}</b><br/>Verificado: ${data.verifiedAt}`;
+            } else if (data.configPending) {
+              el.innerHTML = `<span class="pend">▨ Página llegó, pero el Worker aún no tiene TEAM_DOMAIN/POLICY_AUD.</span><br/>${data.message}`;
+            } else {
+              el.innerHTML = `<span class="deny">✘ Rechazado por el Worker (${data.error})</span><br/>Revisa que Access esté aplicado al Worker con "All traffic".`;
+            }
+          })
+          .catch((err) => {
+            el.innerHTML = `<span class="deny">✘ No llegó respuesta de /api/whoami: ${err}</span>`;
+          });
+      </script>
+    </main>
+  </body>
+</html>

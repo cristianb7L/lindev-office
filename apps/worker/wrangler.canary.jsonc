@@ -1,0 +1,24 @@
+// CANARIO de Fase 1: app de prueba SIN datos privados, para validar Cloudflare
+// Access antes de tocar la oficina real.
+//
+//   Despliegue (requiere `wrangler login` una vez):
+//     pnpm --filter lindev-office-worker exec wrangler deploy -c wrangler.canary.jsonc
+//
+// - Name: lindev-office-canary (Worker aparte del real: aislamiento total).
+// - Assets: ./canary  (una sola página estática).
+// - D1: NO configurado. Access: se habilita desde el dashboard; luego se
+//   completan TEAM_DOMAIN/POLICY_AUD abajo (valores públicos, no secretos) y se
+//   redespliega. Jamás poner tokens de Meta ni credenciales aquí.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lindev-office-canary",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-29",
+  "assets": {
+    "directory": "./canary",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/api"]
+  }
+  // TEAM_DOMAIN y POLICY_AUD: ver bloques [vars] una vez Access está habilitado.
+  // "vars": { "TEAM_DOMAIN": "https://<equipo>.cloudflareaccess.com", "POLICY_AUD": "<AUD tag>" }
+}
