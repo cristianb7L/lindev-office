@@ -8,8 +8,8 @@
  *   - Estáticos → se sirven SOLO con sesión válida, vía binding ASSETS.
  *   - /api/* privado → sesión válida + CSRF en métodos que mutan estado.
  *
- * Lo que NO hace este archivo: tocar D1 (aún no creada), llamar a Meta,
- * exponer secretos (GH_CLIENT_SECRET / SESSION_SECRET = Worker Secrets).
+ * D1 se accede solo después de validar sesión, propietario y CSRF.
+ * No llama a Meta ni expone secretos (Worker Secrets).
  */
 
 import {
@@ -121,7 +121,10 @@ async function handleApiV1(request: Request, url: URL, session: SessionClaims, e
   }
   // Defensa en profundidad: aunque el gate global ya lo garantiza en login,
   // cada operación de la API re-verifica el propietario explícitamente.
-  if (env.OWNER_GITHUB_ID && session.id !== String(env.OWNER_GITHUB_ID).trim()) {
+  if (!env.OWNER_GITHUB_ID?.trim()) {
+    return json(503, { ok: false, error: "propietario no configurado" });
+  }
+  if (session.id !== env.OWNER_GITHUB_ID.trim()) {
     return json(403, { ok: false, error: "acceso denegado" });
   }
   const mutating = request.method !== "GET" && request.method !== "HEAD";
@@ -480,10 +483,10 @@ export default {
       return json(200, {
         ok: true,
         service: "lindev-office-worker",
-        phase: "1b-github-oauth",
+        phase: env.DB ? "2-d1" : "1b-github-oauth",
         auth: "github-oauth-pkce",
         publishCron: "0 17 * * * (12:00 Bogotá)",
-        dataBound: false,
+        dataBound: Boolean(env.DB),
       });
     }
 
@@ -506,6 +509,14 @@ export default {
       const loginUrl = new URL("/api/auth/login", url.origin);
       loginUrl.searchParams.set("next", url.pathname + url.search);
       return redirect(loginUrl.toString());
+    }
+
+    // Revalidar también sesiones anteriores si cambia o falta el propietario.
+    if (!env.OWNER_GITHUB_ID?.trim()) {
+      return json(503, { ok: false, error: "propietario no configurado" });
+    }
+    if (session.id !== env.OWNER_GITHUB_ID.trim()) {
+      return json(403, { ok: false, error: "acceso denegado" });
     }
 
     // 4) CSRF en TODO método que muta estado (fuera de las rutas auth).

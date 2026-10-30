@@ -24,14 +24,18 @@
   // Preview URLs deshabilitadas hasta que tengan el mismo gate de sesión.
   "preview_urls": false,
   // workers.dev explícito: permite probar el canario SIN tocar DNS.
-  "workers_dev": true
+  "workers_dev": true,
+  // Conserva también variables existentes en el panel durante la transición.
+  // Los secretos existentes se mantienen; no se declaran ni regeneran aquí.
+  "keep_vars": true,
 
   // ── Fase 2: binding D1 (BD gratuita creada 2026-10-30, región ENAM, plan Free) ──
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "lindev-office-d1",
-      "database_id": "01a12880-1909-428c-97a0-8c2fb7d563c7"
+      "database_id": "01a12880-1909-428c-97a0-8c2fb7d563c7",
+      "migrations_dir": "migrations"
     }
   ],
 
@@ -39,11 +43,10 @@
   // pública de GitHub: OWNER id = 262129558 → login cristianb7L). GH_CLIENT_ID
   // es público por diseño. Las SECRETS quedan prohibidas en este archivo:
   // no repetir `wrangler secret put` para SESSION_SECRET/GH_CLIENT_SECRET.
-  ,"vars": {
+  "vars": {
     "GH_CLIENT_ID": "Ov23lieK35EJK2F6eVoS",
     "OWNER_GITHUB_ID": "262129558"
-  }
+  },
 
-  // TRANSICIÓN: desplegar con `wrangler deploy --keep-vars` hasta que las
-  // vars de arriba estén confirmadas en producción, para no borrar nada del panel.
+  // Desplegar exclusivamente este canario, después de aprobar el cambio.
 }

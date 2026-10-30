@@ -206,7 +206,7 @@ test("owner-scoped: otro owner NO ve filas ajenas (403/404, jamás filtración)"
   assert.equal(response.status, 403);
 
   // Mismo gate pero filas de otro owner: el filtro interno limita a 404.
-  const scopedDb = LocalD1Database.fromMigrations();
+  const scopedDb = db; // Misma base: c1 de OWNER realmente existe.
   const sOther = await sessionFor(OTHER);
   await call(envFor(scopedDb, OTHER), "POST", "/api/v1/campaigns", sOther, { ...CAMPAIGN_C1, id: "c-otro" });
   const cross = await call(envFor(scopedDb, OTHER), "GET", "/api/v1/campaigns/c1", sOther);

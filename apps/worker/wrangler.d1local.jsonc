@@ -17,7 +17,8 @@
       "binding": "DB",
       "database_name": "lindev-office-d1-local",
       // Placeholder SOLO local: wrangler nunca toca la nube con esta config.
-      "database_id": "local-dev-only-0000000000000000000000000000"
+      "database_id": "local-dev-only-0000000000000000000000000000",
+      "migrations_dir": "migrations"
     }
   ],
   "preview_urls": false

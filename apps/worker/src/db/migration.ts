@@ -28,7 +28,7 @@ import {
   StoreError,
   nowMs,
 } from "./types";
-import { metaSet } from "./store";
+import { metaStatement } from "./store";
 import type {
   CampaignRecord,
   ContentItemRecord,
@@ -362,14 +362,14 @@ export async function applyImport(store: OwnerStore, plan: ImportPlan, mode: "dr
   }
 
   if (mode === "apply") {
-    if (statements.length > 0) await store.db.batch(statements);
-    await metaSet(store, "last_import", JSON.stringify({
+    statements.push(metaStatement(store, "last_import", JSON.stringify({
       appliedAt: summary.appliedAt,
       imported: summary.imported,
       identical: summary.identical,
       conflicts: summary.conflicts,
       overwritten: summary.overwritten,
-    }));
+    })));
+    await store.db.batch(statements);
   }
   return summary;
 }
@@ -509,8 +509,8 @@ export async function wipeOwnerData(store: OwnerStore, confirm: string | undefin
     store.db.prepare("DELETE FROM designs WHERE owner_id = ?").bind(store.ownerId),
     store.db.prepare("DELETE FROM campaigns WHERE owner_id = ?").bind(store.ownerId),
     store.db.prepare("DELETE FROM creative_history WHERE owner_id = ?").bind(store.ownerId),
+    metaStatement(store, "wipe_at", new Date(nowMs(store)).toISOString()),
   ]);
-  await metaSet(store, "wipe_at", new Date(nowMs(store)).toISOString());
 }
 
 // Utilizados arriba por imports de tipos (conservación de contratos).

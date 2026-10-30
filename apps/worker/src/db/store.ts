@@ -341,6 +341,7 @@ export async function updateDesign(store: OwnerStore, id: string, input: DesignR
   if (record.id !== id) {
     throw new StoreError("validation", "el id del cuerpo no coincide con el id de la ruta", { routeId: id });
   }
+  await assertContentReferences(store, extractIds({ campaignId: record.campaignId }));
   const updated = await store.db
     .prepare(
       `UPDATE designs
@@ -530,21 +531,24 @@ export async function integrityReport(store: OwnerStore): Promise<IntegrityIssue
 
 // ── utilidades exportadas para tests de transacciones ─────────────────────
 
-/** Ejecuta un batch simple (usado por marcar meta y pruebas de rollback). */
-export async function metaSet(store: OwnerStore, key: string, value: string): Promise<void> {
-  await store.db
+/** Statement componible: datos y metadatos pueden compartir el mismo batch. */
+export function metaStatement(store: OwnerStore, key: string, value: string): D1PreparedStatement {
+  return store.db
     .prepare(
-      `INSERT INTO lindev_meta (key, value, updated_at) VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      `INSERT INTO lindev_owner_meta (owner_id, key, value, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(owner_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
     )
-    .bind(key, value, nowMs(store))
-    .run();
+    .bind(store.ownerId, key, value, nowMs(store));
+}
+
+export async function metaSet(store: OwnerStore, key: string, value: string): Promise<void> {
+  await metaStatement(store, key, value).run();
 }
 
 export async function metaGet(store: OwnerStore, key: string): Promise<string | null> {
   const row = await store.db
-    .prepare("SELECT value AS v FROM lindev_meta WHERE key = ?")
-    .bind(key)
+    .prepare("SELECT value AS v FROM lindev_owner_meta WHERE owner_id = ? AND key = ?")
+    .bind(store.ownerId, key)
     .first("v");
   return row === null ? null : String(row);
 }
@@ -554,8 +558,10 @@ export async function ownerStateDigest(store: OwnerStore): Promise<string> {
   const summary = await ownerSummary(store);
   const rows: string[] = [];
   for (const table of ["campaigns", "contents", "designs", "creative_history"]) {
+    // La clave lógica permanece estable incluso después de exportar/restaurar.
+    const idColumn = table === "creative_history" ? "dedupe_key" : "id";
     const result = await store.db
-      .prepare(`SELECT id, data FROM ${table} WHERE owner_id = ? ORDER BY id ASC`)
+      .prepare(`SELECT ${idColumn} AS id, data FROM ${table} WHERE owner_id = ? ORDER BY ${idColumn} ASC`)
       .bind(store.ownerId)
       .all();
     for (const row of result.results) rows.push(`${table}:${String(row.id)}=${String(row.data)}`);

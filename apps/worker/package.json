@@ -8,7 +8,8 @@
     "dev:assets": "pnpm --dir ../web build && wrangler dev",
     "typecheck": "tsc --noEmit",
     "test:auth": "node --require ../web/tests/register-typescript.cjs --test tests/auth.test.ts",
-    "test": "node --require ../web/tests/register-typescript.cjs --test tests/auth.test.ts tests/oauth.test.ts tests/github-auth.test.ts tests/d1.test.ts",
+    "test": "node --require ../web/tests/register-typescript.cjs --test tests/auth.test.ts tests/oauth.test.ts tests/github-auth.test.ts tests/d1.test.ts tests/d1-regression.test.ts",
+    "test:d1:workerd": "WRANGLER_SEND_METRICS=false LINDEV_TEST_D1=workerd node --require ../web/tests/register-typescript.cjs --test tests/d1-regression.test.ts tests/worker-local.test.ts",
     "deploy": "wrangler deploy",
     "deploy:canary": "wrangler deploy -c wrangler.canary.jsonc"
   },
