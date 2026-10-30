@@ -34,10 +34,26 @@ import {
   SESSION_COOKIE,
   type SessionClaims,
 } from "./session";
+import {
+  OwnerStore,
+  StoreError,
+  httpStatusForStoreError,
+} from "./db/types";
+import * as store from "./db/store";
+import * as migration from "./db/migration";
+
+/** D1 binding (Fase 2). En pruebas locales es el stub de node:sqlite. */
+interface D1DatabaseLike {
+  prepare: (sql: string) => unknown;
+  batch: (statements: unknown[]) => Promise<unknown>;
+}
 
 export interface Env {
   /** Binding de assets estáticos: requerido con run_worker_first=true. */
   ASSETS?: { fetch: typeof fetch };
+
+  /** Binding D1 (Fase 2). Esquema vía wrangler d1 migrations — nunca en runtime. */
+  DB?: D1Database;
 
   // Identificadores PÚBLICOS (variables, no secretos):
   /** Client ID de la GitHub OAuth App (público por diseño). */
@@ -52,11 +68,230 @@ export interface Env {
   GH_CLIENT_SECRET?: string;
 }
 
+/** Contexto de sesión ya verificada, listo para el repositorio. */
+interface ApiContext {
+  session: SessionClaims;
+  env: Env;
+}
+
+function ownerStoreOf(ctx: ApiContext): OwnerStore {
+  return { db: ctx.env.DB as D1Database, ownerId: ctx.session.id };
+}
+
+async function readJsonBody(request: Request, limitBytes = 8 * 1024 * 1024): Promise<unknown> {
+  const text = await request.text();
+  if (text.length > limitBytes) {
+    throw new StoreError("validation", `cuerpo demasiado grande (${text.length} bytes)`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new StoreError("validation", "cuerpo no es JSON válido");
+  }
+}
+
+function storeErrorToResponse(err: StoreError): Response {
+  return json(httpStatusForStoreError(err), {
+    ok: false,
+    error: err.message,
+    ...(err.detail ? { detail: err.detail } : {}),
+  });
+}
+
+/** Traduce StoreError → Response; valida también que no sea otro error. */
+function safeApi(handler: () => Promise<Response>): Promise<Response> {
+  return handler().catch((err: unknown) => {
+    if (err instanceof StoreError) return storeErrorToResponse(err);
+    return json(500, { ok: false, error: "error interno de la API" });
+  });
+}
+
+function idFromPath(url: URL, entity: string): string | null {
+  const parts = url.pathname.split("/").filter(Boolean); // ["api","v1",entity, id?]
+  const rest = parts.slice(3);
+  if (rest.length === 0) return null;
+  if (rest.length === 1) return decodeURIComponent(rest[0]);
+  return null; // /api/v1/<entity>/a/b no existe
+}
+
+/** Handler /api/v1*: sesión verificada + owner + CSRF en mutaciones. */
+async function handleApiV1(request: Request, url: URL, session: SessionClaims, env: Env): Promise<Response> {
+  if (!env.DB) {
+    return json(503, { ok: false, error: "base de datos no configurada (binding DB ausente)" });
+  }
+  // Defensa en profundidad: aunque el gate global ya lo garantiza en login,
+  // cada operación de la API re-verifica el propietario explícitamente.
+  if (env.OWNER_GITHUB_ID && session.id !== String(env.OWNER_GITHUB_ID).trim()) {
+    return json(403, { ok: false, error: "acceso denegado" });
+  }
+  const mutating = request.method !== "GET" && request.method !== "HEAD";
+  const ctx: ApiContext = { session, env };
+
+  // CSRF Independientemente del gate global (por si la política cambia).
+  if (mutating && !(await assertCsrf(request, session))) {
+    return json(403, { ok: false, error: "CSRF: token u Origin ausente/incorrecto" });
+  }
+
+  return safeApi(async () => {
+    const parts = url.pathname.split("/").filter(Boolean);
+    const resource = parts[2]; // campaigns | contents | designs | history | import | export | compare | integrity | wipe
+    const id = parts.length > 3 ? decodeURIComponent(parts[3]) : null;
+
+    switch (resource) {
+      // ── Resumen ──
+      case "summary": {
+        if (request.method !== "GET") return json(405, { ok: false, error: "método no permitido" });
+        const summary = await store.ownerSummary(ownerStoreOf(ctx));
+        return json(200, { ok: true, ...summary, tables: ["campaigns", "contents", "designs", "creative_history"] });
+      }
+
+      // ── Importación / comparación / exportación ──
+      case "import": {
+        if (request.method !== "POST") return json(405, { ok: false, error: "método no permitido" });
+        const body = (await readJsonBody(request)) as { file?: unknown; mode?: string; allowOverwrite?: boolean; confirmConflicts?: boolean };
+        const allowOverwrite = body.allowOverwrite === true;
+        const plan = await migration.planImport(ownerStoreOf(ctx), body.file, { allowOverwrite });
+        const mode = body.mode === "apply" ? "apply" : "dry-run";
+        if (mode === "apply" && allowOverwrite) {
+          const conflicts = plan.keys.flatMap((k) => k.overwrites.map((c) => ({ key: k.key, id: c.id })));
+          if (conflicts.length > 0 && body.confirmConflicts !== true) {
+            return json(409, {
+              ok: false,
+              error: "conflictos detectados: sobrescribir exige confirmConflicts=true además de allowOverwrite=true",
+              conflicts,
+            });
+          }
+        }
+        const summary = await migration.applyImport(ownerStoreOf(ctx), plan, mode);
+        return json(200, summary);
+      }
+
+      case "compare": {
+        if (request.method !== "POST") return json(405, { ok: false, error: "método no permitido" });
+        const body = await readJsonBody(request);
+        const result = await migration.compareBackup(ownerStoreOf(ctx), (body as { file?: unknown }).file);
+        return json(200, { ok: true, ...result });
+      }
+
+      case "export": {
+        if (request.method !== "GET") return json(405, { ok: false, error: "método no permitido" });
+        const backup = await migration.exportBackup(ownerStoreOf(ctx));
+        return json(200, { ok: true, backup });
+      }
+
+      case "integrity": {
+        if (request.method !== "GET") return json(405, { ok: false, error: "método no permitido" });
+        const issues = await store.integrityReport(ownerStoreOf(ctx));
+        return json(200, { ok: true, issues, clean: issues.length === 0 });
+      }
+
+      case "wipe": {
+        if (request.method !== "POST") return json(405, { ok: false, error: "método no permitido" });
+        const body = (await readJsonBody(request)) as { confirm?: string };
+        await migration.wipeOwnerData(ownerStoreOf(ctx), body.confirm);
+        return json(200, { ok: true, wiped: true });
+      }
+
+      // ── Historial creativo ──
+      case "history": {
+        const st = ownerStoreOf(ctx);
+        if (id === "clear" && request.method === "POST") {
+          const body = (await readJsonBody(request)) as { confirm?: boolean };
+          await store.clearHistory(st, body.confirm === true);
+          return json(200, { ok: true, cleared: true });
+        }
+        if (request.method === "GET" && id === null) {
+          return json(200, { ok: true, entries: await store.listHistory(st) });
+        }
+        if (request.method === "POST" && id === null) {
+          const body = await readJsonBody(request);
+          const result = await store.appendHistory(st, body as { format: string; familyId: string; timestamp: number });
+          return json(result.created ? 201 : 200, { ok: true, ...result });
+        }
+        return json(405, { ok: false, error: "método o ruta no permitidos" });
+      }
+
+      // ── CRUD: campaigns / contents / designs ──
+      case "campaigns":
+      case "contents":
+      case "designs": {
+        const st = ownerStoreOf(ctx);
+        if (id === null) {
+          if (request.method === "GET") {
+            const list =
+              resource === "campaigns" ? await store.listCampaigns(st)
+              : resource === "contents" ? await store.listContents(st)
+              : await store.listDesigns(st);
+            return json(200, { ok: true, items: list.map((entry) => entry.record), source: [...new Set(list.map((e) => e.source))] });
+          }
+          if (request.method === "POST") {
+            const input = await readJsonBody(request);
+            if (resource === "campaigns") await store.createCampaign(st, input as never);
+            else if (resource === "contents") await store.createContent(st, input as never);
+            else await store.createDesign(st, input as never);
+            return json(201, { ok: true, id: (input as { id: string }).id, source: "api" });
+          }
+          return json(405, { ok: false, error: "método no permitido" });
+        }
+        // /api/v1/<entity>/<id>
+        if (request.method === "GET") {
+          return json(200, { ok: true, ...(await readById(st, resource, id)) });
+        }
+        if (request.method === "PUT") {
+          const input = await readJsonBody(request);
+          await updateById(st, resource, id, input);
+          return json(200, { ok: true, id });
+        }
+        if (request.method === "DELETE") {
+          const urlParams = url.searchParams;
+          const confirm = urlParams.get("confirm") === "1" || urlParams.get("confirm") === "true";
+          await deleteById(st, resource, id, confirm);
+          return json(200, { ok: true, id, deleted: true });
+        }
+        return json(405, { ok: false, error: "método no permitido" });
+      }
+
+      default:
+        return json(404, { ok: false, error: `ruta v1 no encontrada: ${request.method} ${url.pathname}` });
+    }
+  });
+}
+
+/** Fuente (backup/api) de un registro recién creado. */
+async function readById(st: OwnerStore, resource: string, id: string): Promise<Record<string, unknown>> {
+  if (resource === "campaigns") {
+    const found = await store.getCampaign(st, id);
+    return { record: found.record, source: found.source };
+  }
+  if (resource === "contents") {
+    const found = await store.getContent(st, id);
+    return { record: found.record, source: found.source };
+  }
+  const found = await store.getDesign(st, id);
+  return { record: found.record, source: found.source };
+}
+
+async function updateById(st: OwnerStore, resource: string, id: string, input: unknown): Promise<void> {
+  if (resource === "campaigns") await store.updateCampaign(st, id, input as never);
+  else if (resource === "contents") await store.updateContent(st, id, input as never);
+  else await store.updateDesign(st, id, input as never);
+}
+
+async function deleteById(st: OwnerStore, resource: string, id: string, confirmDependents: boolean): Promise<void> {
+  if (resource === "campaigns") await store.deleteCampaign(st, id, confirmDependents);
+  else if (resource === "contents") await store.deleteContent(st, id);
+  else await store.deleteDesign(st, id, confirmDependents);
+}
+
 const OAUTH_FLOW_TTL_SECONDS = 600; // el code de GitHub vive 10 min
 const SESSION_TTL_SECONDS = 12 * 3600; // 12 h; cierro por logout o por expiración
 
 function authPath(pathname: string): boolean {
   return pathname.startsWith("/api/auth/");
+}
+
+function isApiV1(pathname: string): boolean {
+  return pathname === "/api/v1" || pathname.startsWith("/api/v1/");
 }
 
 function json(status: number, body: unknown): Response {
@@ -282,6 +517,11 @@ export default {
 
     // 5) API privada.
     if (isApi) {
+      // Fase 2: D1 (campañas, contenidos, diseños, historial) — toda /api/v1
+      // exige sesión + owner + CSRF (mutaciones) ya resueltos arriba.
+      if (isApiV1(url.pathname)) {
+        return handleApiV1(request, url, session, env);
+      }
       if (url.pathname === "/api/whoami") {
         return json(200, {
           ok: true,
