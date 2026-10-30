@@ -10,15 +10,27 @@
       body { margin: 0; min-height: 100vh; display: grid; place-items: center;
              font-family: ui-monospace, "SF Mono", Menlo, monospace;
              background: #0a0e14; color: #cfe7ff; }
-      main { max-width: 640px; padding: 32px; }
+      main { max-width: 720px; padding: 32px; }
       h1 { font-size: 15px; letter-spacing: 0.18em; color: #7dd3fc; text-transform: uppercase; }
       .card { border: 1px solid #1e293b; border-radius: 12px; padding: 20px; margin-top: 12px;
               background: #0d1320; font-size: 13px; line-height: 1.7; }
       .ok { color: #4ade80; } .warn { color: #fbbf24; } .deny { color: #f87171; }
       button { font: inherit; margin-top: 12px; padding: 8px 14px; border-radius: 8px;
                border: 1px solid #334155; background: #1e293b; color: #e2e8f0; cursor: pointer; }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      button.primary { border-color: #3b82f6; background: #1e3a8a; color: #bfdbfe; }
       .pin { color: #64748b; font-size: 11px; }
       .hidden { display: none; }
+      .field { margin-top: 12px; }
+      label { display: block; font-size: 12px; color: #94a3b8; margin-bottom: 6px; }
+      input[type="file"] { width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #334155; background: #0b1121; color: #e2e8f0; }
+      pre { margin-top: 10px; padding: 12px; border-radius: 8px; background: #0b1121; border: 1px solid #1e293b; overflow-x: auto; font-size: 12px; white-space: pre-wrap; word-wrap: break-word; }
+      .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+      .stat { border: 1px solid #1e293b; border-radius: 8px; padding: 10px; background: #0b1121; }
+      .stat .v { font-size: 20px; font-weight: bold; color: #7dd3fc; }
+      .stat .l { font-size: 11px; color: #94a3b8; }
+      .stat.bad .v { color: #f87171; }
+      .stat.warn .v { color: #fbbf24; }
     </style>
   </head>
   <body>
@@ -26,7 +38,18 @@
       <h1>LinDev Office · canario de autenticación</h1>
       <div class="card" id="status">Verificando sesión&#8230;</div>
       <button id="loginBtn" class="hidden">Iniciar sesión con GitHub</button>
-      <button id="logoutBtn" class="hidden">Cerrar sesión</button>
+      <button id="logoutBtn" class="hidden">Cerrar sesión</div>
+      <div id="diagnostico" class="hidden card">
+        <h2 style="margin-top:0;font-size:14px;color:#7dd3fc;">Diagnóstico de importación (solo dry-run)</h2>
+        <p class="pin">Seleccione un archivo JSON de respaldo ficticio. Se ejecuta únicamente dry-run remoto: no se escriben datos en D1.</p>
+        <div class="field">
+          <label for="archivo">Archivo JSON de respaldo</label>
+          <input type="file" id="archivo" accept=".json" />
+        </div>
+        <button id="btnDryRun" class="primary hidden">Ejecutar dry-run remoto</button>
+        <div id="resultado" class="hidden"></div>
+        <p class="pin" id="pin">Sin escrituras. Sin apply. Sin borrados.</p>
+      </div>
       <p class="pin">
         Aplicación de prueba sin datos. Si ve esta página sin iniciar sesión,
         entonces la protección está mal configurada.
@@ -35,43 +58,155 @@
         var el = document.getElementById("status");
         var loginBtn = document.getElementById("loginBtn");
         var logoutBtn = document.getElementById("logoutBtn");
+        var diagnostico = document.getElementById("diagnostico");
+        var btnDryRun = document.getElementById("btnDryRun");
+        var resultado = document.getElementById("resultado");
+        var archivoInput = document.getElementById("archivo");
+        var selectedFile = null;
 
-        async function jsonOf(r) { return r.json(); }
+        function textOf(r) { return r.text(); }
+        function jsonOf(r) { return r.json(); }
 
-        fetch("/api/whoami", { credentials: "include" })
-          .then(function (r) { if (r.status === 401) throw new Error("unauthorized"); return jsonOf(r); })
-          .then(function (data) {
-            el.innerHTML = '<span class="ok">✔ Sesión activa (GitHub OAuth + PKCE)</span><br/>' +
-              'Login: <b>' + data.login + '</b> · id: <b>' + data.id + '</b><br/>' +
-              'Vence: ' + data.expiresAt;
+        function escapeHtml(texto) {
+          var div = document.createElement("div");
+          div.appendChild(document.createTextNode(texto));
+          return div.innerHTML;
+        }
+
+        function mostrarEstado(html) { el.innerHTML = html; }
+        function mostrarResultado(html) {
+          resultado.innerHTML = html;
+          resultado.classList.remove("hidden");
+        }
+        function ocultarResultado() { resultado.classList.add("hidden"); }
+
+        function csrfTokenDeCookie() {
+          var cookies = document.cookie.split(";").map(function (c) { return c.trim(); });
+          for (var i = 0; i < cookies.length; i++) {
+            if (cookies[i].startsWith("ldev_csrf=")) {
+              return cookies[i].substring("ldev_csrf=".length);
+            }
+          }
+          return null;
+        }
+
+        async function obtenerCsrf() {
+          var r = await fetch("/api/auth/csrf", { credentials: "include" });
+          if (!r.ok) throw new Error("no se pudo obtener el token CSRF (" + r.status + ")");
+          var data = await jsonOf(r);
+          if (!data.token) throw new Error("token CSRF vacío");
+          return data.token;
+        }
+
+        async function verificarSesion() {
+          try {
+            var r = await fetch("/api/whoami", { credentials: "include" });
+            if (r.status === 401) {
+              mostrarEstado('<span class="warn">▨ Sin sesión.</span><br/>Elija "Iniciar sesión con GitHub".');
+              loginBtn.classList.remove("hidden");
+              diagnostico.classList.add("hidden");
+              return;
+            }
+            if (!r.ok) throw new Error("estado " + r.status);
+            var data = await jsonOf(r);
+            mostrarEstado('<span class="ok">✔ Sesión activa (GitHub OAuth + PKCE)</span><br/>Login: <b>' + escapeHtml(String(data.login)) + '</b> · id: <b>' + escapeHtml(String(data.id)) + '</b><br/>Vence: ' + escapeHtml(String(data.expiresAt)));
             logoutBtn.classList.remove("hidden");
-          })
-          .catch(function () {
-            el.innerHTML = '<span class="warn">▨ Sin sesión. El HTML llegó porque HUBO sesión cuando se cargó; eliga "Iniciar sesión con GitHub".</span><br/>' +
-              'Si esta página apareció SIN login previo, revise run_worker_first y el gate de sesión.';
+            diagnostico.classList.remove("hidden");
+          } catch (err) {
+            mostrarEstado('<span class="deny">✘ Error al verificar sesión: ' + escapeHtml(String(err)) + '</span>');
             loginBtn.classList.remove("hidden");
-            window.location.replace("/api/auth/login?next=/");
-          });
+            diagnostico.classList.add("hidden");
+          }
+        }
 
         loginBtn.addEventListener("click", function () {
           window.location.assign("/api/auth/login?next=/");
         });
 
         logoutBtn.addEventListener("click", function () {
-          fetch("/api/auth/csrf", { credentials: "include" }).then(jsonOf).then(function (csrf) {
-            if (!csrf.token) throw new Error("sin token CSRF");
+          obtenerCsrf().then(function (token) {
             return fetch("/api/auth/logout", {
               method: "POST",
               credentials: "include",
-              headers: { "x-lindev-csrf": csrf.token },
+              headers: { "x-lindev-csrf": token },
             });
           }).then(jsonOf).then(function (data) {
             if (data.ok) window.location.assign("/api/auth/login?next=/");
-            else el.innerHTML = '<span class="deny">✘ logout: ' + data.error + '</span>';
+            else el.innerHTML = '<span class="deny">✘ logout: ' + escapeHtml(String(data.error)) + '</span>';
           }).catch(function (err) {
-            el.innerHTML = '<span class="deny">✘ logout falló: ' + err + '</span>';
+            el.innerHTML = '<span class="deny">✘ logout falló: ' + escapeHtml(String(err)) + '</span>';
           });
         });
+
+        archivoInput.addEventListener("change", function () {
+          selectedFile = archivoInput.files[0] || null;
+          btnDryRun.classList.toggle("hidden", !selectedFile);
+          ocultarResultado();
+        });
+
+        btnDryRun.addEventListener("click", async function () {
+          if (!selectedFile) return;
+          btnDryRun.disabled = true;
+          btnDryRun.textContent = "Procesando&#8230;";
+          ocultarResultado();
+          try {
+            var texto = await selectedFile.text();
+            var fileJson;
+            try { fileJson = JSON.parse(texto); } catch (e) { throw new Error("el archivo no es JSON válido: " + e.message); }
+            if (!fileJson || typeof fileJson !== "object" || !fileJson.entries) {
+              throw new Error("formato de respaldo inválido: falta la clave 'entries'");
+            }
+            var token = await obtenerCsrf();
+            var cuerpo = { file: fileJson, mode: "dry-run" };
+            var r = await fetch("/api/v1/import", {
+              method: "POST",
+              credentials: "include",
+              headers: {
+                "content-type": "application/json",
+                "x-lindev-csrf": token,
+              },
+              body: JSON.stringify(cuerpo),
+            });
+            var datos = await jsonOf(r);
+            if (!r.ok) {
+              throw new Error("el servidor respondió " + r.status + ": " + (datos.error || JSON.stringify(datos)));
+            }
+            var claves = datos.keys || [];
+            var filas = claves.map(function (k) {
+              return '<tr><td>' + escapeHtml(String(k.key)) + '</td>' +
+                     '<td>' + Number(k.total || 0) + '</td>' +
+                     '<td>' + Number(k.inserts || 0) + '</td>' +
+                     '<td>' + Number(k.identical || 0) + '</td>' +
+                     '<td class="bad">' + Number(k.conflicts || 0) + '</td>' +
+                     '<td class="warn">' + Number(k.overwritten || 0) + '</td></tr>';
+            }).join("");
+            var totalInserts = claves.reduce(function (s, k) { return s + Number(k.inserts || 0); }, 0);
+            var totalConflicts = claves.reduce(function (s, k) { return s + Number(k.conflicts || 0); }, 0);
+            var totalIdentical = claves.reduce(function (s, k) { return s + Number(k.identical || 0); }, 0);
+            var totalOverwritten = claves.reduce(function (s, k) { return s + Number(k.overwritten || 0); }, 0);
+            var clase = totalConflicts > 0 ? "warn" : "ok";
+            mostrarResultado(
+              '<div class="row">' +
+              '<div class="stat"><div class="v">' + totalInserts + '</div><div class="l">inserciones previstas</div></div>' +
+              '<div class="stat"><div class="v">' + totalIdentical + '</div><div class="l">registros idénticos (sin acción)</div></div>' +
+              '<div class="stat ' + clase + '"><div class="v">' + totalConflicts + '</div><div class="l">conflictos detectados</div></div>' +
+              '<div class="stat"><div class="v">' + totalOverwritten + '</div><div class="l">sobrescrituras previstas</div></div>' +
+              '</div>' +
+              '<table style="width:100%;border-collapse:collapse;margin-top:10px;font-size:12px;">' +
+              '<thead><tr><th style="text-align:left">tabla</th><th style="text-align:right">total</th><th style="text-align:right">insertar</th><th style="text-align:right">idénticos</th><th style="text-align:right">conflictos</th><th style="text-align:right">sobrescribir</th></tr></thead>' +
+              '<tbody>' + filas + '</tbody></table>' +
+              '<p class="pin ' + clase + '">Modo: dry-run. No se escribieron datos en D1. Revise la tabla antes de solicitar un apply.</p>'
+            );
+          } catch (err) {
+            mostrarResultado('<span class="deny">✘ Error: ' + escapeHtml(String(err.message || err)) + '</span>');
+            resultado.classList.remove("hidden");
+          } finally {
+            btnDryRun.disabled = false;
+            btnDryRun.textContent = "Ejecutar dry-run remoto";
+          }
+        });
+
+        verificarSesion();
       </script>
     </main>
   </body>
