@@ -181,19 +181,26 @@
             var filas = claves.map(function (k) {
               return '<tr><td>' + escapeHtml(String(k.key)) + '</td>' +
                      '<td>' + Number(k.total || 0) + '</td>' +
-                     '<td>' + Number(k.inserts || 0) + '</td>' +
+                     '<td>' + Number(k.inserted || 0) + '</td>' +
                      '<td>' + Number(k.identical || 0) + '</td>' +
                      '<td class="bad">' + Number(k.conflicts || 0) + '</td>' +
                      '<td class="warn">' + Number(k.overwritten || 0) + '</td></tr>';
             }).join("");
-            var totalInserts = claves.reduce(function (s, k) { return s + Number(k.inserts || 0); }, 0);
+            var totalInserts = claves.reduce(function (s, k) { return s + Number(k.inserted || 0); }, 0);
             var totalConflicts = claves.reduce(function (s, k) { return s + Number(k.conflicts || 0); }, 0);
             var totalIdentical = claves.reduce(function (s, k) { return s + Number(k.identical || 0); }, 0);
             var totalOverwritten = claves.reduce(function (s, k) { return s + Number(k.overwritten || 0); }, 0);
-            var clase = totalConflicts > 0 ? "warn" : "ok";
-            var mensajeExito = totalInserts > 0 && totalConflicts === 0
-              ? "&#10003; Dry-run completado: " + totalInserts + " inserciones previstas, sin escrituras en D1."
-              : "&#9888; Dry-run completado con advertencias.";
+            var totalEnTabla = claves.reduce(function (s, k) { return s + Number(k.total || 0); }, 0);
+            var sinInserciones = totalEnTabla > 0 && totalInserts === 0;
+            var clase = totalConflicts > 0 ? "warn" : (sinInserciones ? "warn" : "ok");
+            var mensajeExito;
+            if (totalInserts > 0 && totalConflicts === 0) {
+              mensajeExito = "&#10003; Dry-run completado: " + totalInserts + " inserciones previstas, sin escrituras en D1.";
+            } else if (sinInserciones) {
+              mensajeExito = "&#9888; Dry-run completado: " + totalEnTabla + " registros en el archivo, 0 inserciones previstas (verifique que los IDs no existan ya en D1).";
+            } else {
+              mensajeExito = "&#9888; Dry-run completado con advertencias.";
+            }
             mostrarResultado(
               '<p class="pin ' + clase + '">' + escapeHtml(mensajeExito) + ' Modo: dry-run. No se escribieron datos en D1.</p>' +
               '<div class="row">' +
