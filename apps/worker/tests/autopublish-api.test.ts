@@ -4,7 +4,7 @@ import worker from "../src/index";
 import { issueSession } from "../src/session";
 import { fixture, jpeg, mockGraph, NOW } from "./autopublish-helpers";
 import * as jobs from "../src/db/autopublish-store";
-import { encryptToken, decryptToken, requiredScopes, publishToMeta, buildMetaAuthorizeUrl, exchangeMetaCodeForToken } from "../src/meta/connector";
+import { encryptToken, decryptToken, requiredScopes, publishToMeta, buildMetaAuthorizeUrl, exchangeMetaCodeForToken, fetchMetaAccounts } from "../src/meta/connector";
 import { mediaUrls, saveMedia, jpegDimensions } from "../src/autopublish/media";
 import { LocalD1Database } from "./sqlite-local.cjs";
 import { safeApi } from "../src/http";
@@ -154,6 +154,85 @@ test("Unified Login SUAT: no fb_exchange_token, delegated page token, permission
     assert.equal(view.connected, true, "SUAT has no expiry; connection stays valid");
     assert.equal(view.tokenExpiresSoon, false);
   } finally { globalThis.fetch = original; }
+});
+
+function page(id: string) { return { id, name: `Page ${id}`, access_token: `pt-secret-${id}`, tasks: ["CREATE_CONTENT"] }; }
+
+test("me/accounts follows cursors.after across pages without paging.next", async () => {
+  const original = globalThis.fetch; const seenUrls: string[] = [];
+  globalThis.fetch = async input => {
+    const url = new URL(String(input)); seenUrls.push(`${url.pathname}${url.search}`);
+    if (!url.searchParams.has("after")) return Response.json({ data: [page("p1"), page("p2")], paging: { cursors: { after: "cursor-2" } } });
+    return Response.json({ data: [page("p3")] });
+  };
+  try {
+    const result = await fetchMetaAccounts({ accessToken: "user-token" });
+    assert.equal(result.ok, true);
+    assert.equal(result.pages.map(p => p.id).join(","), "p1,p2,p3");
+  } finally { globalThis.fetch = original; }
+  assert.equal(seenUrls.length, 2);
+  assert.equal(new URL(`https://graph.facebook.com${seenUrls[0]}`).pathname, "/v25.0/me/accounts");
+  assert.equal(new URL(`https://graph.facebook.com${seenUrls[1]}`).searchParams.get("after"), "cursor-2");
+  assert.ok(seenUrls.every(u => u.includes("fields=id%2Cname") && u.includes("limit=100")), "fields and limit on every page request");
+});
+
+test("me/accounts falls back to validated paging.next cursor when cursors are absent (version-mismatched link)", async () => {
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async input => {
+    const url = new URL(String(input)); calls++;
+    if (calls === 1) return Response.json({ data: [page("a")], paging: { next: `https://graph.facebook.com/v23.0/me/accounts?limit=100&after=a2` } });
+    assert.equal(url.hostname, "graph.facebook.com"); assert.equal(url.pathname, "/v25.0/me/accounts");
+    return Response.json({ data: [page("b")] });
+  };
+  try {
+    const result = await fetchMetaAccounts({ accessToken: "user-token" });
+    assert.equal(result.ok, true);
+    assert.equal(result.pages.map(p => p.id).join(","), "a,b");
+  } finally { globalThis.fetch = original; }
+});
+
+test("me/accounts rejects off-host paging.next links: no fetch beyond graph.facebook.com", async () => {
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  let foreignFetches = 0;
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.hostname !== "graph.facebook.com") { foreignFetches++; return Response.json({}); }
+    return Response.json({ data: [page("a")], paging: { next: "https://evil.example.com/me/accounts?token=leaked" } });
+  };
+  try {
+    const result = await fetchMetaAccounts({ accessToken: "user-token" });
+    assert.equal(result.ok, false);
+    assert.equal(foreignFetches, 0, "never follows a foreign paging link");
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  assert.ok(diags.some(d => d.detail === "paging_link_rejected"), "rejected link recorded");
+  assert.ok(!lines.join(" ").includes("leaked") && !lines.join(" ").includes("evil.example.com"), "rejected link URL never logged");
+});
+
+test("me/accounts second page survives TypeError via minimal transport", async () => {
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  let callCount = 0, minimalRecoveries = 0;
+  globalThis.fetch = async(input, init) => {
+    callCount++;
+    // From the second page on, the runtime rejects the full request init (not a network fault).
+    if (callCount > 1 && init && "signal" in init && init.signal) { const e = new TypeError("init rejected"); throw e; }
+    else if (callCount > 1) minimalRecoveries++;
+    const url = new URL(String(input));
+    if (!url.searchParams.has("after")) return Response.json({ data: [page("p1")], paging: { cursors: { after: "c2" } } });
+    return Response.json({ data: [page("p2")] });
+  };
+  try {
+    const result = await fetchMetaAccounts({ accessToken: "user-token" });
+    assert.equal(result.ok, true);
+    assert.equal(result.pages.map(p => p.id).join(","), "p1,p2");
+    assert.ok(minimalRecoveries >= 1);
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  assert.ok(diags.some(d => d.stage === "accounts_paging" && d.detail === "transport_error" && d.errorName === "TypeError"));
+  assert.ok(diags.some(d => d.stage === "accounts_paging_minimal" && d.detail === "minimal_fetch_recovered"), "paging call recovered on minimal transport");
 });
 
 test("transport_error self-heals: minimal fetch (no signal/redirect) recovers the exchange", async () => {

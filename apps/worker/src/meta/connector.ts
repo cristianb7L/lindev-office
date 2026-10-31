@@ -157,6 +157,7 @@ async function graph(path: string, token: string, body?: Record<string, unknown>
   if (!response.ok || data.error) {
     const code = data.error?.code;
     const transient = response.status === 429 || response.status >= 500 || data.error?.is_transient === true || [1, 2, 4, 17, 32, 613].includes(code);
+    logMetaDiagnostics({ stage, detail: "meta_rejected", httpStatus: response.status, metaErrorCode: code });
     // A 5xx/transport failure after submitting a publish may have committed remotely.
     throw new GraphFailure(code, transient && !(commit && response.status >= 500), commit && response.status >= 500);
   }
@@ -261,19 +262,44 @@ export async function fetchMetaPermissions(accessToken: string): Promise<string[
 }
 export interface MetaPage { id: string; name: string; access_token: string; tasks?: string[]; instagram_business_account?: { id: string; account_type?: string } }
 export async function fetchMetaAccounts({ accessToken }: { accessToken: string }) {
+  const fields = "id,name,access_token,tasks,instagram_business_account{id,account_type}";
+  const pages: MetaPage[] = [];
   try {
-    const pages: MetaPage[] = [];
-    let after = "";
-    for (let i = 0; i < 20; i++) {
-      const params = new URLSearchParams({ fields: "id,name,access_token,tasks,instagram_business_account{id,account_type}", limit: "100", ...(after ? { after } : {}) });
-      const data = await graph(`me/accounts?${params}`, accessToken, undefined, false, "accounts");
+    let after: string | undefined;
+    for (let pageNumber = 1; pageNumber <= 25; pageNumber++) {
+      const params = new URLSearchParams({ fields, limit: "100", ...(after ? { after } : {}) });
+      // Always a URL we build ourselves; paging.next only feeds a validated cursor.
+      const data = await graph(`me/accounts?${params}`, accessToken, undefined, false, after ? "accounts_paging" : "accounts");
       pages.push(...(data.data ?? []));
-      if (!data.paging?.next) return { ok: true as const, pages };
-      after = data.paging?.cursors?.after;
-      if (!after) throw new Error("paginación inválida");
+      const cursor = typeof data.paging?.cursors?.after === "string" ? data.paging.cursors.after : undefined;
+      if (cursor) { after = cursor; continue; }
+      const link = typeof data.paging?.next === "string" ? data.paging.next : undefined;
+      if (link) { after = validatedPagingAfter(link); continue; }
+      return { ok: true as const, pages };
     }
     throw new Error("demasiadas páginas");
-  } catch { return { ok: false as const, error: "No se pudieron consultar todas las páginas autorizadas." }; }
+  } catch (error) {
+    const failureCode = (error as { code?: unknown })?.code;
+    logMetaDiagnostics({ stage: "accounts", detail: `query_failed|pages:${pages.length}` + (typeof failureCode === "number" ? `|graph_code:${failureCode}` : "") });
+    return { ok: false as const, error: "No se pudieron consultar todas las páginas autorizadas." };
+  }
+}
+/**
+ * paging.next is never fetched directly: only its `after` cursor is extracted,
+ * and only from an https link to graph.facebook.com ending in /me/accounts.
+ */
+function validatedPagingAfter(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" || url.username || url.password || url.hostname !== "graph.facebook.com" || !url.pathname.endsWith("/me/accounts")) throw new Error("rejected");
+    const after = url.searchParams.get("after");
+    if (!after) throw new Error("no cursor");
+    return after;
+  } catch (error) {
+    if (error instanceof RangeError) throw error;
+    logMetaDiagnostics({ stage: "accounts", detail: "paging_link_rejected" });
+    throw new Error("Enlace de paginación no autorizado");
+  }
 }
 export async function validateMetaToken({ accessToken, appId, appSecret }: { accessToken: string; appId?: string; appSecret?: string }): Promise<MetaTokenValidation> {
   if (!appId || !appSecret) return { ok: false as const, error: "App de Meta no configurada" };
