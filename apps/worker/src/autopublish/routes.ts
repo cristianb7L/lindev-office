@@ -71,14 +71,25 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
       const code = stringOf(url.searchParams.get("code"), "code");
       const exchanged = await exchangeMetaCodeForToken({ code, clientId: cfg.clientId, clientSecret: cfg.clientSecret, redirectUri: claims.redirectUri });
       if (!exchanged.ok) return json(400, { ok: false, error: exchanged.error });
-      const scopes = await fetchMetaPermissions(exchanged.accessToken);
-      if (!requiredScopes(claims.platform).every(s => scopes.includes(s))) fail(cfg.loginConfigId ? "La configuración de Unified Login en Meta no incluye todos los permisos requeridos; edítala en el panel de Meta" : "Meta no concedió todos los permisos requeridos");
-      const accounts = await fetchMetaAccounts({ accessToken: exchanged.accessToken });
+      // SUAT tokens: /me/permissions does not apply; debug_token scopes are the
+      // authoritative record of the permissions delegated at authorization.
+      let granted: string[] = [];
+      try { granted = await fetchMetaPermissions(exchanged.accessToken!); } catch { /* probe below */ }
+      if (!requiredScopes(claims.platform).every(s => granted.includes(s))) {
+        const info = await validateMetaToken({ accessToken: exchanged.accessToken!, appId: cfg.clientId, appSecret: cfg.clientSecret });
+        granted = info.scopes ?? [];
+      }
+      if (!requiredScopes(claims.platform).every(s => granted.includes(s))) fail(cfg.loginConfigId ? "La configuración de Unified Login en Meta no incluye todos los permisos requeridos; edítala en el panel de Meta" : "Meta no concedió todos los permisos requeridos");
+      const accounts = await fetchMetaAccounts({ accessToken: exchanged.accessToken! });
       if (!accounts.ok) return json(400, { ok: false, error: accounts.error });
-      const pages = accounts.pages.filter(p => p.access_token && (!p.tasks || p.tasks.some(t => ["CREATE_CONTENT", "MANAGE", "PROFILE_PLUS_FULL_CONTROL", "PROFILE_PLUS_CREATE_CONTENT"].includes(t))) && (claims.platform === "facebook" || p.instagram_business_account));
+      // SUAT pages may arrive without their own access token: the delegated
+      // system user token acts on designated assets directly.
+      const pages = accounts.pages.filter(p => (p.access_token || exchanged.systemUser === true) && (!p.tasks || p.tasks.some(t => ["CREATE_CONTENT", "MANAGE", "PROFILE_PLUS_FULL_CONTROL", "PROFILE_PLUS_CREATE_CONTENT"].includes(t))) && (claims.platform === "facebook" || p.instagram_business_account));
       if (!pages.length) fail("No hay páginas con permisos de publicación y cuenta profesional vinculada");
       const ticket = crypto.randomUUID();
-      const encrypted = await encryptToken(cfg.secret, JSON.stringify({ platform: claims.platform, pages, scopes, expiresAt: Date.now() + exchanged.expiresIn * 1000 }));
+      // SUAT tokens never expire; user tokens keep the long-lived expiry.
+      const expiresAt = exchanged.systemUser === true || !exchanged.expiresIn ? undefined : Date.now() + exchanged.expiresIn * 1000;
+      const encrypted = await encryptToken(cfg.secret, JSON.stringify({ platform: claims.platform, pages, scopes: granted, expiresAt, systemUser: exchanged.systemUser === true, accessToken: exchanged.accessToken }));
       await st.db.prepare("INSERT INTO auto_publish_oauth(state, owner_id, data, expires_at) VALUES (?, ?, ?, ?)")
         .bind(ticket, st.ownerId, JSON.stringify({ kind: "selection", encrypted }), Date.now() + 600_000).run();
       return new Response(null, { status: 303, headers: { location: `/office?meta_ticket=${ticket}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
@@ -105,17 +116,19 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
       const page = (data.pages as MetaPage[]).find(p => p.id === body.pageId);
       if (!page) fail("Página no autorizada");
       const platform = platformOf(data.platform);
+      // SUAT pages may rely on the delegated system user token for publishing.
       const connectionId = `${platform}_${page!.id}`;
+      const pageToken = page!.access_token || (data.systemUser === true ? stringOf(data.accessToken, "accessToken") : fail("La página no proporcionó token de acceso"));
       const record: store.MetaConnectionRecord = { id: connectionId, platform, pageId: page!.id, instagramAccountId: page!.instagram_business_account?.id,
-        accountType: page!.instagram_business_account?.account_type, tokenEncrypted: await encryptToken(cfg.secret, page!.access_token), tokenExpiresAt: data.expiresAt,
-        scopes: data.scopes, createdAt: Date.now(), updatedAt: Date.now() };
+        accountType: page!.instagram_business_account?.account_type, tokenEncrypted: await encryptToken(cfg.secret, pageToken), tokenExpiresAt: data.expiresAt,
+        tokenSystemUser: data.systemUser === true, scopes: data.scopes, createdAt: Date.now(), updatedAt: Date.now() };
       // Single-use selection + upsert transaction. Concurrent completion cannot reuse ticket.
       await st.db.batch([
         st.db.prepare(`INSERT INTO meta_connections(id, owner_id, platform, page_id, instagram_account_id, token_encrypted, token_expires_at, scopes, created_at, updated_at, data)
           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM auto_publish_oauth WHERE state = ? AND owner_id = ? AND expires_at > ?)
           ON CONFLICT(owner_id, id) DO UPDATE SET token_encrypted = excluded.token_encrypted, token_expires_at = excluded.token_expires_at, scopes = excluded.scopes,
           page_id = excluded.page_id, instagram_account_id = excluded.instagram_account_id, updated_at = excluded.updated_at, data = excluded.data`)
-          .bind(record.id, st.ownerId, platform, record.pageId!, record.instagramAccountId ?? null, record.tokenEncrypted, record.tokenExpiresAt!, record.scopes.join(","), record.createdAt, record.updatedAt, JSON.stringify(record), ticket, st.ownerId, Date.now()),
+          .bind(record.id, st.ownerId, platform, record.pageId!, record.instagramAccountId ?? null, record.tokenEncrypted, record.tokenExpiresAt ?? null, record.scopes.join(","), record.createdAt, record.updatedAt, JSON.stringify(record), ticket, st.ownerId, Date.now()),
         st.db.prepare("DELETE FROM auto_publish_oauth WHERE state = ? AND owner_id = ?").bind(ticket, st.ownerId),
       ]);
       return json(200, { ok: true, id: connectionId });

@@ -64,6 +64,8 @@ interface MetaConnectionRecord {
   instagramAccountId?: string;
   tokenEncrypted: string;
   tokenExpiresAt?: number;
+  /** Business integration system user (SUAT) token: delegated, never expires. */
+  tokenSystemUser?: boolean;
   scopes: string[];
   accountType?: string;
   createdAt: number;
@@ -101,7 +103,8 @@ export async function listMetaConnections(store: OwnerStore): Promise<MetaConnec
   return rows.results.map((row) => {
     const { record } = parseRowData<MetaConnectionRecord>({ data: String(row.data), source: "api" });
     const now = Date.now();
-    const tokenExpiresSoon = record.tokenExpiresAt
+    const tokenExpiresSoon = record.tokenSystemUser === true ? false
+      : record.tokenExpiresAt
       ? record.tokenExpiresAt - now < 7 * 24 * 60 * 60 * 1000 // expira en < 7 días
       : true;
     return {

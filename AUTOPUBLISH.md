@@ -64,6 +64,15 @@ La URL de autorización incluye `config_id` cuando se configura
 login del panel de Meta (y no se envía `scope`). Si la variable está ausente,
 el conector vuelve al flujo clásico y pide los mismos permisos por `scope`.
 
+La configuración `1850930915959519` es de **System User Access Token (SUAT /
+business integration system user)**: el conector lo detecta tras el intercambio
+(vía `client_business_id` en `/me`), NO intenta `fb_exchange_token` (los SUAT no
+expiran), verifica los permisos delegados con `debug_token` (`me/permissions`
+no aplica) y guarda el token del sistema si la página no entrega uno propio. El
+intercambio reintenta sin `redirect_uri` si la primera llamada se rechaza. La
+configuración de login debe designar la página LinDev AI Studio y su cuenta
+profesional de Instagram como activos, con los permisos mínimos listados abajo.
+
 Permisos requeridos (deben estar en la configuración de login o solicitarse por
 `scope` en su ausencia; todos son válidos para Unified Login):
 

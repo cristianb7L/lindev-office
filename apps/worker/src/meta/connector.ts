@@ -165,20 +165,45 @@ async function graph(path: string, token: string, body?: Record<string, unknown>
   return data;
 }
 
-export async function exchangeMetaCodeForToken(input: { code: string; clientId: string; clientSecret: string; redirectUri: string }) {
+export interface MetaExchange { ok: boolean; accessToken?: string; expiresIn?: number; systemUser?: boolean; error?: string }
+export async function exchangeMetaCodeForToken(input: { code: string; clientId: string; clientSecret: string; redirectUri: string }): Promise<MetaExchange> {
   const exchange = async (params: Record<string, string>) => {
     const res = await fetch(`${META_GRAPH_BASE}/oauth/access_token?${new URLSearchParams(params)}`, {
       signal: AbortSignal.timeout(20000), redirect: "error",
     });
     const data = await res.json() as { access_token?: string; expires_in?: number; error?: unknown };
     if (!res.ok || data.error || !data.access_token) throw new Error("Meta rechazó el intercambio OAuth");
-    return data;
+    return data as { access_token: string; expires_in?: number };
   };
   try {
-    const short = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, code: input.code, redirect_uri: input.redirectUri });
-    const long = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, grant_type: "fb_exchange_token", fb_exchange_token: short.access_token! });
-    return { ok: true as const, accessToken: long.access_token!, expiresIn: long.expires_in ?? 3600 };
-  } catch { return { ok: false as const, error: "No se pudo completar OAuth de Meta; vuelve a autorizar." }; }
+    // Some Unified Login (config_id) code exchanges omit redirect_uri.
+    let short: { access_token: string };
+    try { short = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, code: input.code, redirect_uri: input.redirectUri }); }
+    catch { short = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, code: input.code }); }
+    // SUAT (business integration system user) tokens never expire: they expose
+    // client_business_id via /me, and fb_exchange_token must NOT be attempted.
+    // The probe returning undefined aborts without guessing the token type.
+    if (await probeBusinessIntegrationToken(short.access_token) === true) {
+      return { ok: true, accessToken: short.access_token, expiresIn: undefined, systemUser: true };
+    }
+    const long = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, grant_type: "fb_exchange_token", fb_exchange_token: short.access_token });
+    return { ok: true, accessToken: long.access_token!, expiresIn: long.expires_in ?? 3600, systemUser: false };
+  } catch { return { ok: false, error: "No se pudo completar OAuth de Meta; vuelve a autorizar." }; }
+}
+/**
+ * BISU/SUAT tokens expose the client business ID via /me; user tokens do not.
+ * Returns undefined when the probe cannot be interpreted; the caller then falls
+ * back to fb_exchange_token, which fails harmlessly if the token is a SUAT.
+ */
+async function probeBusinessIntegrationToken(accessToken: string): Promise<boolean | undefined> {
+  try {
+    const response = await fetch(`${META_GRAPH_BASE}/me?fields=client_business_id`, {
+      headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(20000), redirect: "error",
+    });
+    if (!response.ok) return undefined;
+    const data = await response.json() as { client_business_id?: unknown };
+    return typeof data.client_business_id === "string" && data.client_business_id.length > 0;
+  } catch { return undefined; }
 }
 export async function fetchMetaPermissions(accessToken: string): Promise<string[]> {
   const data = await graph("me/permissions", accessToken);
@@ -206,8 +231,9 @@ export async function validateMetaToken({ accessToken, appId, appSecret }: { acc
     const result = await graph(`debug_token?${new URLSearchParams({ input_token: accessToken })}`, `${appId}|${appSecret}`);
     const d = result.data;
     const now = Date.now();
-    return { ok: true as const, valid: d?.is_valid === true && d.app_id === appId && (!d.expires_at || d.expires_at * 1000 > now) && (!d.data_access_expires_at || d.data_access_expires_at * 1000 > now),
-      expiresAt: d?.expires_at ? d.expires_at * 1000 : undefined, dataAccessExpiresAt: d?.data_access_expires_at ? d.data_access_expires_at * 1000 : undefined };
+    return { ok: true as const, valid: d?.is_valid === true && d?.app_id === appId && (!d.expires_at || d.expires_at * 1000 > now) && (!d.data_access_expires_at || d.data_access_expires_at * 1000 > now),
+      expiresAt: d?.expires_at ? d.expires_at * 1000 : undefined, dataAccessExpiresAt: d?.data_access_expires_at ? d.data_access_expires_at * 1000 : undefined,
+      scopes: Array.isArray(d?.scopes) ? d.scopes.filter((s: unknown): s is string => typeof s === "string") : undefined };
   } catch { return { ok: false as const, error: "No se pudo validar el token de Meta" }; }
 }
 

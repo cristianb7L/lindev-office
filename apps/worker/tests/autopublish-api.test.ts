@@ -86,6 +86,7 @@ test("OAuth state is owner-bound, one-use, expiry checked; page selection encryp
   globalThis.fetch = async input => {
     const url = new URL(String(input)); assert.equal(url.hostname, "graph.facebook.com");
     if (url.pathname.endsWith("/oauth/access_token")) { exchanges++; return Response.json({ access_token: "synthetic-user-token", expires_in: 3600 }); }
+    if (url.pathname.endsWith("/me") && url.searchParams.get("fields") === "client_business_id") return Response.json({ id: "app-scoped-id", name: "Usuario de prueba" });
     if (url.pathname.endsWith("/me/permissions")) return Response.json({ data: requiredScopes("instagram").map(permission => ({ permission, status: "granted" })) });
     if (url.pathname.endsWith("/me/accounts")) return Response.json({ data: [{ id: "authorized", name: "Test Page", access_token: "sensitive-page-token", tasks: ["CREATE_CONTENT"], instagram_business_account: { id: "ig", account_type: "BUSINESS" } }] });
     throw new Error("Unexpected network");
@@ -109,6 +110,49 @@ test("OAuth state is owner-bound, one-use, expiry checked; page selection encryp
     const expired = await (await call("/connections", { platform: "facebook" })).json() as any;
     await st.db.prepare("UPDATE auto_publish_oauth SET expires_at = 0 WHERE state = ?").bind(expired.state).run();
     assert.equal((await call(`/connections/callback?state=${expired.state}&code=synthetic`)).status, 400);
+  } finally { globalThis.fetch = original; }
+});
+
+test("Unified Login SUAT: no fb_exchange_token, delegated page token, permissions via debug_token", async () => {
+  const { call, st, env } = await api();
+  const start = await call("/connections", { platform: "facebook" });
+  const { state } = await start.json() as any;
+  const original = globalThis.fetch;
+  let exchanges = 0, permissionCalls = 0, debugCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input)); assert.equal(url.hostname, "graph.facebook.com");
+    if (url.pathname.endsWith("/oauth/access_token")) { exchanges++; return Response.json({ access_token: "synthetic-suat-token" }); }
+    if (url.pathname.endsWith("/me") && url.searchParams.get("fields") === "client_business_id") return Response.json({ client_business_id: "biz-999", id: "su" });
+    if (url.pathname.endsWith("/me/permissions")) { permissionCalls++; return Response.json({ error: { code: 190, message: "not applicable" } }, { status: 400 }); }
+    if (url.pathname.endsWith("/debug_token")) {
+      debugCalls++;
+      assert.equal(url.searchParams.get("input_token"), "synthetic-suat-token");
+      assert.equal((init?.headers as Record<string, string>).authorization, "Bearer 123|synthetic-app-secret", "debug_token uses the app access token");
+      return Response.json({ data: { is_valid: true, app_id: "123", scopes: requiredScopes("facebook") } });
+    }
+    if (url.pathname.endsWith("/me/accounts")) {
+      assert.equal((init?.headers as Record<string, string>).authorization, "Bearer synthetic-suat-token");
+      return Response.json({ data: [{ id: "lindev-page", name: "LinDev AI Studio", tasks: ["CREATE_CONTENT"], instagram_business_account: { id: "ig-lindev", account_type: "BUSINESS" } }] });
+    }
+    throw new Error(`Unexpected network ${url.pathname}`);
+  };
+  try {
+    const callback = await call(`/connections/callback?state=${state}&code=synthetic`);
+    assert.equal(callback.status, 303, await callback.clone().text());
+    assert.equal(exchanges, 1, "SUAT tokens must NOT be extended via fb_exchange_token");
+    assert.equal(permissionCalls, 1, "SUAT: me/permissions attempted once, then fallback");
+    assert.ok(debugCalls >= 1, "permissions verified via debug_token");
+    const ticket = new URL(callback.headers.get("location")!, origin).searchParams.get("meta_ticket");
+    const complete = await call("/connections/complete", { ticket, pageId: "lindev-page" });
+    assert.equal(complete.status, 200, await complete.clone().text());
+    const connection = (await jobs.getMetaConnection(st, "facebook_lindev-page", "facebook"))!.record;
+    assert.equal(await decryptToken(env.META_ENCRYPTION_SECRET!, connection.tokenEncrypted), "synthetic-suat-token");
+    assert.equal(connection.tokenSystemUser, true);
+    assert.equal(connection.tokenExpiresAt, undefined);
+    const listed = await (await call("/connections")).json() as any;
+    const view = listed.connections.find((c: any) => c.id === "facebook_lindev-page");
+    assert.equal(view.connected, true, "SUAT has no expiry; connection stays valid");
+    assert.equal(view.tokenExpiresSoon, false);
   } finally { globalThis.fetch = original; }
 });
 
