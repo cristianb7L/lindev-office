@@ -156,8 +156,10 @@ async function graph(path: string, token: string, body?: Record<string, unknown>
   try { data = await response.json(); } catch { throw new GraphFailure(undefined, !commit, commit); }
   if (!response.ok || data.error) {
     const code = data.error?.code;
+    // Only numeric identifiers from the Meta error object reach diagnostics.
+    const subcode = typeof data.error?.error_subcode === "number" ? data.error.error_subcode : undefined;
     const transient = response.status === 429 || response.status >= 500 || data.error?.is_transient === true || [1, 2, 4, 17, 32, 613].includes(code);
-    logMetaDiagnostics({ stage, detail: "meta_rejected", httpStatus: response.status, metaErrorCode: code });
+    logMetaDiagnostics({ stage, detail: "meta_rejected", httpStatus: response.status, metaErrorCode: code, metaErrorSubcode: subcode });
     // A 5xx/transport failure after submitting a publish may have committed remotely.
     throw new GraphFailure(code, transient && !(commit && response.status >= 500), commit && response.status >= 500);
   }
@@ -170,9 +172,9 @@ export interface MetaExchange { ok: boolean; accessToken?: string; expiresIn?: n
  * CODE only. Never logs tokens, codes, state, cookies, secrets, authorization
  * headers or response bodies.
  */
-export interface MetaDiag { stage: string; detail?: string; httpStatus?: number; metaErrorCode?: number }
+export interface MetaDiag { stage: string; detail?: string; httpStatus?: number; metaErrorCode?: number; metaErrorSubcode?: number }
 export function logMetaDiagnostics(event: MetaDiag): void {
-  console.log(JSON.stringify({ diag: "autopublish-oauth", ...event, detail: event.detail, metaErrorCode: event.metaErrorCode ?? undefined }));
+  console.log(JSON.stringify({ diag: "autopublish-oauth", ...event, detail: event.detail, metaErrorCode: event.metaErrorCode ?? undefined, metaErrorSubcode: event.metaErrorSubcode ?? undefined }));
 }
 class ExchangeFailure extends Error {
   constructor(public httpStatus: number | undefined, public metaErrorCode: number | undefined) { super("Meta rechazó el intercambio OAuth"); }
@@ -260,16 +262,28 @@ export async function fetchMetaPermissions(accessToken: string): Promise<string[
   const data = await graph("me/permissions", accessToken, undefined, false, "permissions_probe");
   return (data.data ?? []).filter((p: any) => p.status === "granted").map((p: any) => p.permission);
 }
-export interface MetaPage { id: string; name: string; access_token: string; tasks?: string[]; instagram_business_account?: { id: string; account_type?: string } }
+export interface MetaPage { id: string; name: string; access_token?: string; tasks?: string[]; instagram_business_account?: { id: string; account_type?: string } }
+const ACCOUNTS_FULL_FIELDS = "id,name,access_token,tasks,instagram_business_account{id,account_type}";
 export async function fetchMetaAccounts({ accessToken }: { accessToken: string }) {
-  const fields = "id,name,access_token,tasks,instagram_business_account{id,account_type}";
   const pages: MetaPage[] = [];
   try {
+    // Full field set on the canonical route first. Only a Graph code 100
+    // (invalid parameter) triggers an all-GET probe ladder that finds the
+    // route/field combination this SUAT actually supports.
+    let route: { path: string; fields: string } = { path: "me/accounts", fields: ACCOUNTS_FULL_FIELDS };
     let after: string | undefined;
     for (let pageNumber = 1; pageNumber <= 25; pageNumber++) {
-      const params = new URLSearchParams({ fields, limit: "100", ...(after ? { after } : {}) });
-      // Always a URL we build ourselves; paging.next only feeds a validated cursor.
-      const data = await graph(`me/accounts?${params}`, accessToken, undefined, false, after ? "accounts_paging" : "accounts");
+      const params = new URLSearchParams({ fields: route.fields, limit: "100", ...(after ? { after } : {}) });
+      // Always a URL we build ourselves; paging links only feed a validated cursor.
+      let data: any;
+      try {
+        data = await graph(`${route.path}?${params}`, accessToken, undefined, false, after ? "accounts_paging" : "accounts");
+      } catch (error) {
+        if ((error as { code?: unknown })?.code !== 100 || after) throw error;
+        route = await resolveAccountsRoute(accessToken);
+        logMetaDiagnostics({ stage: "accounts", detail: `fallback_route|path:${route.path}` });
+        continue;
+      }
       pages.push(...(data.data ?? []));
       const cursor = typeof data.paging?.cursors?.after === "string" ? data.paging.cursors.after : undefined;
       if (cursor) { after = cursor; continue; }
@@ -284,14 +298,55 @@ export async function fetchMetaAccounts({ accessToken }: { accessToken: string }
     return { ok: false as const, error: "No se pudieron consultar todas las páginas autorizadas." };
   }
 }
+/** Field names only (never data) are safe to log. */
+const ACCOUNTS_OPTIONAL_FIELDS = ["tasks", "access_token", "instagram_business_account{id,account_type}"];
+/**
+ * One-off probe ladder after a Graph 100 on the full request, per the
+ * documented SUAT constraint: system-user tokens may reject unsupported
+ * fields on /me/accounts and use /me/assigned_pages for designated assets.
+ * Every probe is a read-only GET; pagination and permissions are untouched.
+ */
+async function resolveAccountsRoute(accessToken: string): Promise<{ path: string; fields: string }> {
+  try {
+    const me = await graph("me?metadata=1", accessToken, undefined, false, "accounts_node_type");
+    logMetaDiagnostics({ stage: "accounts_node_type", detail: `type:${me?.metadata?.type ?? "unknown"}` });
+  } catch {
+    logMetaDiagnostics({ stage: "accounts_node_type", detail: "type_unknown" });
+  }
+  let path: string | undefined;
+  for (const candidate of ["me/accounts", "me/assigned_pages"]) {
+    try {
+      await graph(`${candidate}?${new URLSearchParams({ fields: "id,name", limit: "100" })}`, accessToken, undefined, false, "accounts_probe");
+      logMetaDiagnostics({ stage: "accounts_probe", detail: `minimal_ok|path:${candidate}` });
+      path = candidate;
+      break;
+    } catch {
+      logMetaDiagnostics({ stage: "accounts_probe", detail: `minimal_rejected|path:${candidate}` });
+    }
+  }
+  if (!path) throw new Error("ninguna ruta de activos compatible");
+  let fields = "id,name";
+  for (const field of ACCOUNTS_OPTIONAL_FIELDS) {
+    const candidate = `${fields},${field}`;
+    try {
+      await graph(`${path}?${new URLSearchParams({ fields: candidate, limit: "100" })}`, accessToken, undefined, false, "accounts_field_probe");
+      fields = candidate;
+      logMetaDiagnostics({ stage: "accounts_field_probe", detail: `accepted:${field}` });
+    } catch {
+      logMetaDiagnostics({ stage: "accounts_field_probe", detail: `rejected:${field}` });
+    }
+  }
+  return { path, fields };
+}
 /**
  * paging.next is never fetched directly: only its `after` cursor is extracted,
- * and only from an https link to graph.facebook.com ending in /me/accounts.
+ * and only from an https link to graph.facebook.com ending in an accounts edge
+ * (/me/accounts or /me/assigned_pages).
  */
 function validatedPagingAfter(raw: string): string {
   try {
     const url = new URL(raw);
-    if (url.protocol !== "https:" || url.username || url.password || url.hostname !== "graph.facebook.com" || !url.pathname.endsWith("/me/accounts")) throw new Error("rejected");
+    if (url.protocol !== "https:" || url.username || url.password || url.hostname !== "graph.facebook.com" || (!url.pathname.endsWith("/me/accounts") && !url.pathname.endsWith("/me/assigned_pages"))) throw new Error("rejected");
     const after = url.searchParams.get("after");
     if (!after) throw new Error("no cursor");
     return after;

@@ -272,6 +272,87 @@ test("transport_error self-heals: minimal fetch (no signal/redirect) recovers th
   assert.ok(!lines.join(" ").includes("secret-code-value") && !lines.join(" ").includes(state), "no secrets in diagnostics");
 });
 
+test("SUAT /me/accounts code 100: probe ladder isolates the incompatible field and proceeds", async () => {
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  const urls: string[] = [];
+  globalThis.fetch = async input => {
+    const url = new URL(String(input)); urls.push(`${url.pathname}?${url.searchParams}`);
+    if (url.pathname.endsWith("/me")) return Response.json({ id: "sys", metadata: { type: "SystemUser" } });
+    if (url.pathname.endsWith("/me/accounts") || url.pathname.endsWith("/me/assigned_pages")) {
+      const fields = url.searchParams.get("fields") ?? "";
+      if (fields.includes("access_token")) return Response.json({ error: { code: 100, error_subcode: 2102006 } }, { status: 400 });
+      return Response.json({ data: [{ id: "lindev-page", name: "LinDev AI Studio", tasks: ["CREATE_CONTENT"], instagram_business_account: { id: "ig-1", account_type: "BUSINESS" } }] });
+    }
+    throw new Error(`Unexpected network ${url.pathname}`);
+  };
+  try {
+    const result = await fetchMetaAccounts({ accessToken: "suat-token" });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.pages.map(p => p.id), ["lindev-page"]);
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  assert.ok(diags.some(d => d.stage === "accounts" && d.detail === "meta_rejected" && d.metaErrorCode === 100 && d.metaErrorSubcode === 2102006), "code+subcode of the original failure");
+  assert.ok(diags.some(d => d.stage === "accounts_node_type" && d.detail === "type:SystemUser"), "node type probed");
+  assert.ok(diags.some(d => d.stage === "accounts_probe" && d.detail === "minimal_ok|path:me/accounts"), "minimal fields work");
+  assert.ok(diags.some(d => d.stage === "accounts_field_probe" && d.detail === "accepted:tasks"), "tasks accepted");
+  assert.ok(diags.some(d => d.stage === "accounts_field_probe" && d.detail === "rejected:access_token"), "access_token field isolated as the failure");
+  assert.ok(diags.some(d => d.stage === "accounts" && d.detail === "fallback_route|path:me/accounts"), "same route reused with compatible fields");
+  // instagram_business_account is accepted after access_token was rejected.
+  assert.ok(diags.some(d => d.stage === "accounts_field_probe" && d.detail?.startsWith("accepted:instagram")), "page fields end with the compatible set");
+  const lastCallPath = urls[urls.length - 1];
+  assert.ok(!lastCallPath.includes("access_token"), "final request omits the rejected field");
+  assert.ok(!lines.join(" ").includes("suat-token") && !lines.join(" ").includes("lindev-page") && !lines.join(" ").includes("ig-1"), "no token or asset ids in diagnostics");
+});
+
+test("SUAT: /me/accounts unsupported entirely resolves to /me/assigned_pages for designated assets", async () => {
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  let assignedCalls = 0;
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/me")) return Response.json({ id: "sys", metadata: { type: "SystemUser" } });
+    if (url.pathname.endsWith("/me/accounts")) return Response.json({ error: { code: 100, error_subcode: 3345020 } }, { status: 400 });
+    if (url.pathname.endsWith("/me/assigned_pages")) {
+      assignedCalls++;
+      if (!url.searchParams.has("after")) return Response.json({ data: [{ id: "assigned-1", name: "ASigned", tasks: ["CREATE_CONTENT"], instagram_business_account: { id: "ig-as", account_type: "BUSINESS" } }], paging: { cursors: { after: "c2" } } });
+      return Response.json({ data: [{ id: "assigned-2", name: "P2", tasks: ["CREATE_CONTENT"] }] });
+    }
+    throw new Error(`Unexpected network ${url.pathname}`);
+  };
+  try {
+    const result = await fetchMetaAccounts({ accessToken: "suat-token" });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.pages.map(p => p.id), ["assigned-1", "assigned-2"], "assigned_pages paginated via validated cursor");
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  assert.ok(diags.some(d => d.stage === "accounts_probe" && d.detail === "minimal_rejected|path:me/accounts"));
+  assert.ok(diags.some(d => d.stage === "accounts_probe" && d.detail === "minimal_ok|path:me/assigned_pages"));
+  assert.ok(diags.some(d => d.stage === "accounts" && d.detail === "fallback_route|path:me/assigned_pages"));
+  assert.ok(diags.some(d => d.stage === "accounts_paging" && d.detail === "meta_rejected") === false, "paging itself must not be rejected");
+  assert.ok(assignedCalls >= 2);
+  assert.ok(!lines.join(" ").includes("assigned-1") && !lines.join(" ").includes("ig-as"), "no asset ids leaked");
+});
+
+test("me/accounts cursors.after pagination remains untouched (no ladder without code 100)", async () => {
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  let calls = 0;
+  globalThis.fetch = async input => {
+    calls++;
+    const url = new URL(String(input));
+    if (!url.searchParams.has("after")) return Response.json({ data: [page("p1")], paging: { cursors: { after: "c2" } } });
+    return Response.json({ data: [page("p2")] });
+  };
+  try {
+    const result = await fetchMetaAccounts({ accessToken: "user-token" });
+    assert.equal(result.ok, true);
+    assert.equal(calls, 2, "exactly the two paginated requests, no probe ladder");
+    const diags = lines.filter(l => l.includes("autopublish-oauth"));
+    assert.equal(diags.length, 0, "no probes on the happy path");
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+});
+
 test("SUAT probe self-heals transport error and never passes a system user through fb_exchange_token", async () => {
   const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
   console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
