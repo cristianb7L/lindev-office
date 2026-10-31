@@ -1,6 +1,6 @@
 "use client";
 
-import React, { memo, useEffect, useId, useMemo, useState } from "react";
+import React, { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Search,
   Filter,
@@ -13,6 +13,8 @@ import {
   Calendar,
   Plus,
   Sparkles,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import type { ContentItem, ContentStatus } from "@/lib/storage-provider";
 import { deleteContent, saveContent, sanitizeNoHashtags } from "@/lib/storage-provider";
@@ -60,6 +62,12 @@ export default function ContentLibrary({
   const [statusFilter, setStatusFilter] = useState<"Todos" | ContentStatus>("Todos");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [designs, setDesigns] = useState<CreativeDesignRecord[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastSaved, setLastSaved] = useState<string | null>(null);
+
+  // Prevención de guardados duplicados
+  const saveLockRef = useRef(false);
 
   useEffect(() => { setDesigns(getCreativeDesigns()); }, []);
 
@@ -106,29 +114,68 @@ export default function ContentLibrary({
   };
 
   const handleDelete = async (id: string) => {
+    if (saveLockRef.current) return;
     if (confirm("¿Estás seguro de eliminar este contenido?")) {
-      await deleteContent(id);
-      onRefresh();
+      saveLockRef.current = true;
+      setSaving(true);
+      setError(null);
+      try {
+        await deleteContent(id);
+        setLastSaved("Contenido eliminado");
+        setTimeout(() => setLastSaved(null), 3000);
+        onRefresh();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Error al eliminar el contenido");
+      } finally {
+        setSaving(false);
+        saveLockRef.current = false;
+      }
     }
   };
 
   const handleStatusChange = async (item: ContentItem, newStatus: ContentStatus) => {
-    await saveContent({
-      ...item,
-      status: newStatus,
-    });
-    onRefresh();
+    if (saveLockRef.current) return;
+    saveLockRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await saveContent({
+        ...item,
+        status: newStatus,
+      });
+      setLastSaved("Estado actualizado");
+      setTimeout(() => setLastSaved(null), 3000);
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al cambiar el estado");
+    } finally {
+      setSaving(false);
+      saveLockRef.current = false;
+    }
   };
 
   const handleDuplicate = async (item: ContentItem) => {
-    await saveContent({
-      ...item,
-      id: undefined,
-      title: `${item.title} (Copia)`,
-      status: "Borrador",
-      ...(item.designId ? { designId: undefined } : {}),
-    });
-    onRefresh();
+    if (saveLockRef.current) return;
+    saveLockRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await saveContent({
+        ...item,
+        id: undefined,
+        title: `${item.title} (Copia)`,
+        status: "Borrador",
+        ...(item.designId ? { designId: undefined } : {}),
+      });
+      setLastSaved("Contenido duplicado");
+      setTimeout(() => setLastSaved(null), 3000);
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al duplicar el contenido");
+    } finally {
+      setSaving(false);
+      saveLockRef.current = false;
+    }
   };
 
   const getStatusBadge = (st: ContentStatus) => {
@@ -189,6 +236,37 @@ export default function ContentLibrary({
         </div>
       </div>
 
+      {/* Error state */}
+      {error && (
+        <div className="rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/5 p-4 space-y-2">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-[#EF4444]" />
+            <div>
+              <p className="text-sm text-[#EF4444] font-medium">Error</p>
+              <p className="text-xs text-[#a5a5cf]">{error}</p>
+            </div>
+          </div>
+          <button
+            onClick={() => setError(null)}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded border border-[#00C2FF]/40 bg-[#00C2FF]/10 text-[#00C2FF] text-xs font-medium hover:bg-[#00C2FF]/20 transition-all"
+          >
+            <RefreshCw className="w-4 h-4" /> Reintentar
+          </button>
+        </div>
+      )}
+
+      {/* Success toast */}
+      {lastSaved && (
+        <div className="rounded-xl border border-[#10B981]/30 bg-[#10B981]/5 p-4 space-y-2">
+          <div className="flex items-start gap-3">
+            <Check className="w-5 h-5 text-[#10B981]" />
+            <div>
+              <p className="text-sm text-[#10B981] font-medium">{lastSaved}</p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Content Grid */}
       {filtered.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[#252552] bg-[#101026]/40 p-12 text-center space-y-4">
@@ -229,7 +307,8 @@ export default function ContentLibrary({
                   <select
                     value={item.status}
                     onChange={(e) => handleStatusChange(item, e.target.value as ContentStatus)}
-                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full border cursor-pointer focus:outline-none ${getStatusBadge(
+                    disabled={saving}
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full border cursor-pointer focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed ${getStatusBadge(
                       item.status
                     )}`}
                   >
@@ -322,7 +401,8 @@ export default function ContentLibrary({
                   {!linked && (
                     <button
                       onClick={() => handleDuplicate(item)}
-                      className="p-1.5 rounded-lg border border-[#252552] text-[#a5a5cf] hover:text-white"
+                      disabled={saving}
+                      className="p-1.5 rounded-lg border border-[#252552] text-[#a5a5cf] hover:text-white disabled:opacity-50 disabled:cursor-not-allowed"
                       title="Duplicar Carrusel"
                     >
                       <Layers className="w-3.5 h-3.5" />
@@ -331,7 +411,8 @@ export default function ContentLibrary({
 
                   <button
                     onClick={() => handleDelete(item.id)}
-                    className="p-1.5 rounded-lg border border-[#252552] text-[#71719c] hover:text-[#EF4444]"
+                    disabled={saving}
+                    className="p-1.5 rounded-lg border border-[#252552] text-[#71719c] hover:text-[#EF4444] disabled:opacity-50 disabled:cursor-not-allowed"
                     title="Eliminar"
                   >
                     <Trash2 className="w-3.5 h-3.5" />

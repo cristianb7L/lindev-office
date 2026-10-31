@@ -39,11 +39,15 @@ export default function CreativeStudio({ active, campaigns = [], initialBrief, p
   const [exporting, setExporting] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
   const [sending, setSending] = useState(false);
+  const [savingDesign, setSavingDesign] = useState(false);
   const [sendDate, setSendDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [sendCampaignId, setSendCampaignId] = useState("");
   const [sendCaption, setSendCaption] = useState("");
   const family = getFamilyById(design.visualFamilyId)!;
   const families = getFamiliesByFormat(design.format);
+
+  // Prevención de guardados duplicados
+  const saveLockRef = useRef(false);
 
   useEffect(() => { setSaved(getCreativeDesigns()); }, []);
   useEffect(() => { if (!active) setPlaying(false); }, [active]);
@@ -98,13 +102,24 @@ export default function CreativeStudio({ active, campaigns = [], initialBrief, p
   const suggest = () => {
     setProposal(creativeDirector.generateProposals({ format: design.format, topic: design.title, objective, audience, existingContent: design.content, availableFamilyIds: AVAILABLE_FAMILY_IDS })[0] || null);
   };
-  const save = () => {
+  const save = async () => {
+    if (saveLockRef.current) return;
+    saveLockRef.current = true;
+    setSavingDesign(true);
+
     try {
       const result = saveCreativeDesign(design);
-      setDesign(result); setSaved(getCreativeDesigns()); setDirty(false);
+      setDesign(result);
+      setSaved(getCreativeDesigns());
+      setDirty(false);
       setNotice("Diseño guardado en este navegador.");
       onDesignSaved?.(result);
-    } catch { setNotice("No se pudo guardar. Revisa el espacio y los permisos del almacenamiento del navegador; tus cambios siguen abiertos."); }
+    } catch {
+      setNotice("No se pudo guardar. Revisa el espacio y los permisos del almacenamiento del navegador; tus cambios siguen abiertos.");
+    } finally {
+      setSavingDesign(false);
+      saveLockRef.current = false;
+    }
   };
   const openSendModal = () => {
     try {
@@ -154,7 +169,7 @@ export default function CreativeStudio({ active, campaigns = [], initialBrief, p
   return <section aria-label="Creative Engine 2.0" className="space-y-5">
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div><p className="text-[10px] tracking-[.24em] text-[#00C2FF] mb-2">LINDEV / CREATIVE ENGINE 2.0</p><h2 className="text-xl text-white">Una idea. Cuatro formas de contarla.</h2><p className="mt-1 text-xs text-[#9999ba]">Dirección de arte, edición y originales en un mismo espacio.</p></div>
-      <div className="flex gap-2"><button className={secondaryButton} disabled={exporting} onClick={async () => { setExporting(true); try { await downloadCreativeZip(design); setNotice("ZIP de originales SVG descargado."); } catch { setNotice("No se pudo exportar el diseño."); } finally { setExporting(false); } }}><Download size={14} />{exporting ? "Exportando…" : "Exportar SVG · ZIP"}</button><button className={secondaryButton} disabled={sending} onClick={openSendModal}><Send size={14} />Enviar a la biblioteca</button><button className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#00C2FF] text-[#08081A] text-xs font-semibold" onClick={save}><Save size={14} />Guardar diseño</button></div>
+      <div className="flex gap-2"><button className={secondaryButton} disabled={exporting} onClick={async () => { setExporting(true); try { await downloadCreativeZip(design); setNotice("ZIP de originales SVG descargado."); } catch { setNotice("No se pudo exportar el diseño."); } finally { setExporting(false); } }}><Download size={14} />{exporting ? "Exportando…" : "Exportar SVG · ZIP"}</button><button className={secondaryButton} disabled={sending} onClick={openSendModal}><Send size={14} />Enviar a la biblioteca</button>      <button className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#00C2FF] text-[#08081A] text-xs font-semibold" onClick={save} disabled={savingDesign}><Save size={14} />{savingDesign ? "Guardando…" : "Guardar diseño"}</button></div>
     </div>
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" aria-label="Formato">
       {(Object.keys(FORMAT_LABELS) as ContentFormat[]).map((format, index) => <button key={format} aria-pressed={design.format === format} onClick={() => switchFormat(format)} className={`text-left rounded-xl border px-4 py-3 transition-colors ${design.format === format ? "border-[#00C2FF] bg-[#00C2FF]/10" : "border-[#292945] bg-[#101024] hover:border-[#62628a]"}`}><span className="text-[10px] font-mono text-[#77779f]">0{index + 1} / </span><span className="text-sm text-white">{FORMAT_LABELS[format]}</span><span className="block mt-1 text-[10px] text-[#aaaac8]">{format === "post" || format === "carousel" ? "1080 × 1350 · 4:5" : "1080 × 1920 · 9:16"}{format === "reel" ? " · 9 s" : ""}</span></button>)}

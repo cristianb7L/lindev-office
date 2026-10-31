@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import {
   Calendar,
   Plus,
@@ -12,6 +12,9 @@ import {
   CheckCircle2,
   Layers,
   Sparkles,
+  AlertCircle,
+  RefreshCw,
+  Check,
 } from "lucide-react";
 import type { Campaign, CampaignStatus, ContentItem } from "@/lib/storage-provider";
 import { saveCampaign, deleteCampaign } from "@/lib/storage-provider";
@@ -40,6 +43,14 @@ export default function CampaignManager({
   const [endDate, setEndDate] = useState("");
   const [status, setStatus] = useState<CampaignStatus>("Planificada");
 
+  // Estados de carga y error
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastSaved, setLastSaved] = useState<string | null>(null);
+
+  // Prevención de guardados duplicados
+  const saveLockRef = useRef(false);
+
   const openCreateModal = () => {
     setEditingCampaign(null);
     setName("");
@@ -65,25 +76,53 @@ export default function CampaignManager({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    if (saveLockRef.current) return;
 
-    await saveCampaign({
-      id: editingCampaign?.id,
-      name,
-      objective,
-      targetAudience,
-      startDate,
-      endDate,
-      status,
-    });
+    saveLockRef.current = true;
+    setSaving(true);
+    setError(null);
 
-    setShowModal(false);
-    await onRefresh();
+    try {
+      await saveCampaign({
+        id: editingCampaign?.id,
+        name,
+        objective,
+        targetAudience,
+        startDate,
+        endDate,
+        status,
+      });
+
+      setLastSaved(editingCampaign ? "Campaña actualizada" : "Campaña creada");
+      setTimeout(() => setLastSaved(null), 3000);
+
+      setShowModal(false);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al guardar la campaña");
+    } finally {
+      setSaving(false);
+      saveLockRef.current = false;
+    }
   };
 
   const handleDelete = async (id: string) => {
+    if (saveLockRef.current) return;
     if (confirm("¿Eliminar esta campaña? Los contenidos asociados permanecerán guardados.")) {
-      await deleteCampaign(id);
-      await onRefresh();
+      saveLockRef.current = true;
+      setSaving(true);
+      setError(null);
+      try {
+        await deleteCampaign(id);
+        setLastSaved("Campaña eliminada");
+        setTimeout(() => setLastSaved(null), 3000);
+        await onRefresh();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Error al eliminar la campaña");
+      } finally {
+        setSaving(false);
+        saveLockRef.current = false;
+      }
     }
   };
 
@@ -124,6 +163,37 @@ export default function CampaignManager({
           <span>Nueva Campaña</span>
         </button>
       </div>
+
+      {/* Error state */}
+      {error && (
+        <div className="rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/5 p-4 space-y-2">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-[#EF4444]" />
+            <div>
+              <p className="text-sm text-[#EF4444] font-medium">Error</p>
+              <p className="text-xs text-[#a5a5cf]">{error}</p>
+            </div>
+          </div>
+          <button
+            onClick={() => setError(null)}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded border border-[#00C2FF]/40 bg-[#00C2FF]/10 text-[#00C2FF] text-xs font-medium hover:bg-[#00C2FF]/20 transition-all"
+          >
+            <RefreshCw className="w-4 h-4" /> Reintentar
+          </button>
+        </div>
+      )}
+
+      {/* Success toast */}
+      {lastSaved && (
+        <div className="rounded-xl border border-[#10B981]/30 bg-[#10B981]/5 p-4 space-y-2">
+          <div className="flex items-start gap-3">
+            <Check className="w-5 h-5 text-[#10B981]" />
+            <div>
+              <p className="text-sm text-[#10B981] font-medium">{lastSaved}</p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Campaigns Grid / List */}
       {campaigns.length === 0 ? (
@@ -325,9 +395,17 @@ export default function CampaignManager({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-gradient-to-r from-[#00C2FF] to-[#7B2FFF] text-white font-medium shadow-md"
+                  disabled={saving}
+                  className="px-4 py-2 rounded-lg bg-gradient-to-r from-[#00C2FF] to-[#7B2FFF] text-white font-medium shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {editingCampaign ? "Guardar Cambios" : "Crear Campaña"}
+                  {saving ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                      Guardando…
+                    </>
+                  ) : (
+                    editingCampaign ? "Guardar Cambios" : "Crear Campaña"
+                  )}
                 </button>
               </div>
             </form>

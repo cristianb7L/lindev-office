@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Sparkles,
   Layers,
@@ -8,6 +8,9 @@ import {
   Target,
   Plus,
   BookOpen,
+  AlertCircle,
+  RefreshCw,
+  Check,
 } from "lucide-react";
 import ContentLibrary from "./marketing/ContentLibrary";
 import PanoramicCarouselEditor from "./marketing/PanoramicCarouselEditor";
@@ -41,15 +44,39 @@ export default function MarketingStudioView() {
   // Brief preset (campaign/schedule) waiting for the next Creative Engine design
   const [creativeBrief, setCreativeBrief] = useState<{ campaignId?: string; scheduledDate?: string } | null>(null);
 
+  // Estados de carga y error
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [lastSaved, setLastSaved] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Prevención de guardados duplicados
+  const saveLockRef = useRef(false);
+
   // Load real data from storage on mount
   const refreshData = async () => {
-    setContents(await getContents());
-    setCampaigns(await getCampaigns());
+    setLoading(true);
+    setError(null);
+    try {
+      const [contentsList, campaignsList] = await Promise.all([getContents(), getCampaigns()]);
+      setContents(contentsList);
+      setCampaigns(campaignsList);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al cargar los datos");
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
     refreshData();
   }, []);
+
+  const handleRetry = () => {
+    setError(null);
+    refreshData();
+  };
 
   const handleStartNewCarousel = (defaultDate?: string, campaignId?: string) => {
     const today = defaultDate || new Date().toISOString().split("T")[0];
@@ -88,16 +115,38 @@ export default function MarketingStudioView() {
   };
 
   const handleSaveFromEditor = async (updated: ContentItem) => {
-    const saved = await saveContent(updated);
-    setEditingContent(saved);
-    refreshData();
+    if (saveLockRef.current) return;
+    saveLockRef.current = true;
+    setSaveError(null);
+    try {
+      const saved = await saveContent(updated);
+      setEditingContent(saved);
+      setLastSaved(saved.title);
+      setTimeout(() => setLastSaved(null), 3000);
+      refreshData();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Error al guardar el contenido");
+    } finally {
+      saveLockRef.current = false;
+    }
   };
 
   const handleSendToLibrary = async (item: ContentItem) => {
-    await saveContent(item);
-    setEditingContent(null);
-    refreshData();
-    setActiveTab("library");
+    if (saveLockRef.current) return;
+    saveLockRef.current = true;
+    setSaveError(null);
+    try {
+      await saveContent(item);
+      setLastSaved(item.title);
+      setTimeout(() => setLastSaved(null), 3000);
+      setEditingContent(null);
+      refreshData();
+      setActiveTab("library");
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Error al enviar a la biblioteca");
+    } finally {
+      saveLockRef.current = false;
+    }
   };
 
   return (
@@ -128,6 +177,59 @@ export default function MarketingStudioView() {
           </button>
         </div>
       </div>
+
+      {/* Loading state */}
+      {loading && (
+        <div className="flex flex-col items-center justify-center py-20">
+          <div className="w-8 h-8 border-4 border-[#252552] border-t-[#00C2FF] rounded-full animate-spin"></div>
+          <p className="mt-4 text-xs text-[#a5a5cf]">Cargando datos…</p>
+        </div>
+      )}
+
+      {/* Error state */}
+      {error && !loading && (
+        <div className="rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/5 p-4 space-y-2">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-[#EF4444]" />
+            <div>
+              <p className="text-sm text-[#EF4444] font-medium">Error al cargar datos</p>
+              <p className="text-xs text-[#a5a5cf]">{error}</p>
+            </div>
+          </div>
+          <button
+            onClick={handleRetry}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded border border-[#00C2FF]/40 bg-[#00C2FF]/10 text-[#00C2FF] text-xs font-medium hover:bg-[#00C2FF]/20 transition-all"
+          >
+            <RefreshCw className="w-4 h-4" /> Reintentar
+          </button>
+        </div>
+      )}
+
+      {/* Success toast */}
+      {lastSaved && !saveError && (
+        <div className="rounded-xl border border-[#10B981]/30 bg-[#10B981]/5 p-4 space-y-2">
+          <div className="flex items-start gap-3">
+            <Check className="w-5 h-5 text-[#10B981]" />
+            <div>
+              <p className="text-sm text-[#10B981] font-medium">Guardado correctamente</p>
+              <p className="text-xs text-[#a5a5cf]">{lastSaved}</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Save error toast */}
+      {saveError && (
+        <div className="rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/5 p-4 space-y-2">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-[#EF4444]" />
+            <div>
+              <p className="text-sm text-[#EF4444] font-medium">Error al guardar</p>
+              <p className="text-xs text-[#a5a5cf]">{saveError}</p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Tabs Navigation */}
       <div className="flex items-center gap-2 overflow-x-auto border-b border-[#252552]/80">
