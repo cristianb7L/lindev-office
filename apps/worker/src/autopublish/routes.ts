@@ -3,7 +3,7 @@ import { json, readJsonBody } from "../http";
 import { StoreError, type OwnerStore } from "../db/types";
 import * as store from "../db/autopublish-store";
 import * as marketing from "../db/store";
-import { buildMetaAuthorizeUrl, exchangeMetaCodeForToken, fetchMetaAccounts, fetchMetaPermissions, validateMetaToken, encryptToken, decryptToken, requiredScopes, type MetaPage } from "../meta/connector";
+import { buildMetaAuthorizeUrl, exchangeMetaCodeForToken, fetchMetaAccounts, fetchMetaPermissions, validateMetaToken, encryptToken, decryptToken, requiredScopes, logMetaDiagnostics, type MetaPage } from "../meta/connector";
 import { DEFAULT_SCHEDULE, DAYS, bogotaNoon, supportedFormat, type AutoPublishEnv, type Platform, type ContentType, type WeeklySchedule } from "./types";
 import { saveMedia, mediaUrls, publicOrigin, sha256 } from "./media";
 import { runAutoPublish } from "./runner";
@@ -49,10 +49,12 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
   }
   if (resource === "connections") {
     if (!id && request.method === "GET") return json(200, { ok: true, connections: await store.listMetaConnections(st) });
-    if ((!id || id === "authorize") && request.method === "POST") {
+    if (!id || id === "authorize") {
+      if (request.method !== "POST") return json(404, { ok: false, error: "ruta no encontrada" });
       const body = await bodyOf(request);
       const platform = platformOf(body.platform);
       const cfg = oauthConfig(env);
+      logMetaDiagnostics({ stage: "authorize_start", detail: `${platform}|config_id:${cfg.loginConfigId ? "set" : "unset"}` });
       const state = crypto.randomUUID();
       // Bounded ephemeral state cleanup; never touches marketing or publication data.
       await st.db.prepare("DELETE FROM auto_publish_oauth WHERE owner_id = ? AND expires_at < ?").bind(st.ownerId, Date.now()).run();
@@ -63,35 +65,57 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
     if (id === "callback" && request.method === "GET") {
       const cfg = oauthConfig(env);
       const state = url.searchParams.get("state") ?? "";
-      const flow = await st.db.prepare("DELETE FROM auto_publish_oauth WHERE state = ? AND owner_id = ? AND expires_at > ? RETURNING data").bind(state, st.ownerId, Date.now()).first<{ data: string }>();
-      if (!flow) fail("State OAuth inválido, vencido o ya utilizado");
+      const flow = await (async () => {
+        try {
+          return await st.db.prepare("DELETE FROM auto_publish_oauth WHERE state = ? AND owner_id = ? AND expires_at > ? RETURNING data").bind(state, st.ownerId, Date.now()).first<{ data: string }>();
+        } catch {
+          logMetaDiagnostics({ stage: "state_check", detail: "d1_error" });
+          throw new Error("Consulta de estado OAuth fallida");
+        }
+      })();
+      if (!flow) { logMetaDiagnostics({ stage: "state_check", detail: "invalid_expired_or_owner_mismatch" }); fail("State OAuth inválido, vencido o ya utilizado"); }
       const claims = JSON.parse(flow!.data);
-      if (claims.kind !== "authorize") fail("State OAuth incorrecto");
-      if (url.searchParams.has("error")) fail("Autorización de Meta cancelada");
+      if (claims.kind !== "authorize") { logMetaDiagnostics({ stage: "state_check", detail: "unexpected_kind" }); fail("State OAuth incorrecto"); }
+      if (url.searchParams.has("error")) { logMetaDiagnostics({ stage: "state_check", detail: "meta_reported_user_cancel" }); fail("Autorización de Meta cancelada"); }
       const code = stringOf(url.searchParams.get("code"), "code");
+      logMetaDiagnostics({ stage: "state_check", detail: "ok" });
       const exchanged = await exchangeMetaCodeForToken({ code, clientId: cfg.clientId, clientSecret: cfg.clientSecret, redirectUri: claims.redirectUri });
       if (!exchanged.ok) return json(400, { ok: false, error: exchanged.error });
+      logMetaDiagnostics({ stage: "exchange", detail: exchanged.systemUser === true ? "ok_system_user" : "ok_user_token" });
       // SUAT tokens: /me/permissions does not apply; debug_token scopes are the
       // authoritative record of the permissions delegated at authorization.
       let granted: string[] = [];
       try { granted = await fetchMetaPermissions(exchanged.accessToken!); } catch { /* probe below */ }
+      let permissionSource = "me_permissions";
       if (!requiredScopes(claims.platform).every(s => granted.includes(s))) {
+        permissionSource = "debug_token";
         const info = await validateMetaToken({ accessToken: exchanged.accessToken!, appId: cfg.clientId, appSecret: cfg.clientSecret });
         granted = info.scopes ?? [];
       }
-      if (!requiredScopes(claims.platform).every(s => granted.includes(s))) fail(cfg.loginConfigId ? "La configuración de Unified Login en Meta no incluye todos los permisos requeridos; edítala en el panel de Meta" : "Meta no concedió todos los permisos requeridos");
+      const missing = requiredScopes(claims.platform).filter(s => !granted.includes(s));
+      logMetaDiagnostics({ stage: "permissions", detail: `${permissionSource}|granted:${granted.length}` + (missing.length ? `|missing:${missing.join("+")}` : "") });
+      if (missing.length) fail(cfg.loginConfigId ? "La configuración de Unified Login en Meta no incluye todos los permisos requeridos; edítala en el panel de Meta" : "Meta no concedió todos los permisos requeridos");
       const accounts = await fetchMetaAccounts({ accessToken: exchanged.accessToken! });
-      if (!accounts.ok) return json(400, { ok: false, error: accounts.error });
+      if (!accounts.ok) { logMetaDiagnostics({ stage: "accounts", detail: "request_failed" }); return json(400, { ok: false, error: accounts.error }); }
       // SUAT pages may arrive without their own access token: the delegated
       // system user token acts on designated assets directly.
       const pages = accounts.pages.filter(p => (p.access_token || exchanged.systemUser === true) && (!p.tasks || p.tasks.some(t => ["CREATE_CONTENT", "MANAGE", "PROFILE_PLUS_FULL_CONTROL", "PROFILE_PLUS_CREATE_CONTENT"].includes(t))) && (claims.platform === "facebook" || p.instagram_business_account));
-      if (!pages.length) fail("No hay páginas con permisos de publicación y cuenta profesional vinculada");
+      if (!pages.length) {
+        logMetaDiagnostics({ stage: "accounts", detail: `no_eligible_pages|total:${accounts.pages.length}` });
+        fail("No hay páginas con permisos de publicación y cuenta profesional vinculada");
+      }
+      logMetaDiagnostics({ stage: "accounts", detail: `ok|eligible:${pages.length}` });
       const ticket = crypto.randomUUID();
       // SUAT tokens never expire; user tokens keep the long-lived expiry.
       const expiresAt = exchanged.systemUser === true || !exchanged.expiresIn ? undefined : Date.now() + exchanged.expiresIn * 1000;
       const encrypted = await encryptToken(cfg.secret, JSON.stringify({ platform: claims.platform, pages, scopes: granted, expiresAt, systemUser: exchanged.systemUser === true, accessToken: exchanged.accessToken }));
-      await st.db.prepare("INSERT INTO auto_publish_oauth(state, owner_id, data, expires_at) VALUES (?, ?, ?, ?)")
-        .bind(ticket, st.ownerId, JSON.stringify({ kind: "selection", encrypted }), Date.now() + 600_000).run();
+      try {
+        await st.db.prepare("INSERT INTO auto_publish_oauth(state, owner_id, data, expires_at) VALUES (?, ?, ?, ?)")
+          .bind(ticket, st.ownerId, JSON.stringify({ kind: "selection", encrypted }), Date.now() + 600_000).run();
+      } catch (error) {
+        logMetaDiagnostics({ stage: "persist_selection", detail: "d1_failed" });
+        throw error;
+      }
       return new Response(null, { status: 303, headers: { location: `/office?meta_ticket=${ticket}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     }
     if (id === "pending" && request.method === "GET") {
@@ -123,14 +147,20 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
         accountType: page!.instagram_business_account?.account_type, tokenEncrypted: await encryptToken(cfg.secret, pageToken), tokenExpiresAt: data.expiresAt,
         tokenSystemUser: data.systemUser === true, scopes: data.scopes, createdAt: Date.now(), updatedAt: Date.now() };
       // Single-use selection + upsert transaction. Concurrent completion cannot reuse ticket.
-      await st.db.batch([
-        st.db.prepare(`INSERT INTO meta_connections(id, owner_id, platform, page_id, instagram_account_id, token_encrypted, token_expires_at, scopes, created_at, updated_at, data)
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM auto_publish_oauth WHERE state = ? AND owner_id = ? AND expires_at > ?)
-          ON CONFLICT(owner_id, id) DO UPDATE SET token_encrypted = excluded.token_encrypted, token_expires_at = excluded.token_expires_at, scopes = excluded.scopes,
-          page_id = excluded.page_id, instagram_account_id = excluded.instagram_account_id, updated_at = excluded.updated_at, data = excluded.data`)
-          .bind(record.id, st.ownerId, platform, record.pageId!, record.instagramAccountId ?? null, record.tokenEncrypted, record.tokenExpiresAt ?? null, record.scopes.join(","), record.createdAt, record.updatedAt, JSON.stringify(record), ticket, st.ownerId, Date.now()),
-        st.db.prepare("DELETE FROM auto_publish_oauth WHERE state = ? AND owner_id = ?").bind(ticket, st.ownerId),
-      ]);
+      try {
+        await st.db.batch([
+          st.db.prepare(`INSERT INTO meta_connections(id, owner_id, platform, page_id, instagram_account_id, token_encrypted, token_expires_at, scopes, created_at, updated_at, data)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM auto_publish_oauth WHERE state = ? AND owner_id = ? AND expires_at > ?)
+            ON CONFLICT(owner_id, id) DO UPDATE SET token_encrypted = excluded.token_encrypted, token_expires_at = excluded.token_expires_at, scopes = excluded.scopes,
+            page_id = excluded.page_id, instagram_account_id = excluded.instagram_account_id, updated_at = excluded.updated_at, data = excluded.data`)
+            .bind(record.id, st.ownerId, platform, record.pageId!, record.instagramAccountId ?? null, record.tokenEncrypted, record.tokenExpiresAt ?? null, record.scopes.join(","), record.createdAt, record.updatedAt, JSON.stringify(record), ticket, st.ownerId, Date.now()),
+          st.db.prepare("DELETE FROM auto_publish_oauth WHERE state = ? AND owner_id = ?").bind(ticket, st.ownerId),
+        ]);
+      } catch (error) {
+        logMetaDiagnostics({ stage: "connection_persist", detail: "d1_failed" });
+        throw error;
+      }
+      logMetaDiagnostics({ stage: "connection_persist", detail: `ok|${platform}` });
       return json(200, { ok: true, id: connectionId });
     }
     if (id && !action && request.method === "DELETE") {

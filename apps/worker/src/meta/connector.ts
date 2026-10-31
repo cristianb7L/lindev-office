@@ -166,27 +166,52 @@ async function graph(path: string, token: string, body?: Record<string, unknown>
 }
 
 export interface MetaExchange { ok: boolean; accessToken?: string; expiresIn?: number; systemUser?: boolean; error?: string }
+/**
+ * Safe OAuth diagnostics: stage, failure category, HTTP status and Meta error
+ * CODE only. Never logs tokens, codes, state, cookies, secrets, authorization
+ * headers or response bodies.
+ */
+export interface MetaDiag { stage: string; detail?: string; httpStatus?: number; metaErrorCode?: number }
+export function logMetaDiagnostics(event: MetaDiag): void {
+  console.log(JSON.stringify({ diag: "autopublish-oauth", ...event, detail: event.detail, metaErrorCode: event.metaErrorCode ?? undefined }));
+}
+class ExchangeFailure extends Error {
+  constructor(public httpStatus: number | undefined, public metaErrorCode: number | undefined) { super("Meta rechazó el intercambio OAuth"); }
+}
 export async function exchangeMetaCodeForToken(input: { code: string; clientId: string; clientSecret: string; redirectUri: string }): Promise<MetaExchange> {
-  const exchange = async (params: Record<string, string>) => {
-    const res = await fetch(`${META_GRAPH_BASE}/oauth/access_token?${new URLSearchParams(params)}`, {
-      signal: AbortSignal.timeout(20000), redirect: "error",
-    });
-    const data = await res.json() as { access_token?: string; expires_in?: number; error?: unknown };
-    if (!res.ok || data.error || !data.access_token) throw new Error("Meta rechazó el intercambio OAuth");
+  const exchange = async (params: Record<string, string>, stage: string) => {
+    let response: Response;
+    try {
+      response = await fetch(`${META_GRAPH_BASE}/oauth/access_token?${new URLSearchParams(params)}`, {
+        signal: AbortSignal.timeout(20000), redirect: "error",
+      });
+    } catch (error) {
+      logMetaDiagnostics({ stage, detail: "transport_error" });
+      throw error;
+    }
+    let data: { access_token?: string; expires_in?: number; error?: { code?: number } } = {};
+    try { data = await response.json() as typeof data; } catch { logMetaDiagnostics({ stage, detail: "non_json_response", httpStatus: response.status }); }
+    if (!response.ok || data.error || !data.access_token) {
+      logMetaDiagnostics({ stage, detail: !data.access_token && !data.error ? "missing_access_token" : "meta_rejected", httpStatus: response.status, metaErrorCode: data.error?.code });
+      throw new ExchangeFailure(response.status, data.error?.code);
+    }
     return data as { access_token: string; expires_in?: number };
   };
   try {
     // Some Unified Login (config_id) code exchanges omit redirect_uri.
     let short: { access_token: string };
-    try { short = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, code: input.code, redirect_uri: input.redirectUri }); }
-    catch { short = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, code: input.code }); }
+    try { short = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, code: input.code, redirect_uri: input.redirectUri }, "code_exchange_with_redirect_uri"); }
+    catch { short = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, code: input.code }, "code_exchange_without_redirect_uri"); }
     // SUAT (business integration system user) tokens never expire: they expose
     // client_business_id via /me, and fb_exchange_token must NOT be attempted.
     // The probe returning undefined aborts without guessing the token type.
-    if (await probeBusinessIntegrationToken(short.access_token) === true) {
+    const systemUser = await probeBusinessIntegrationToken(short.access_token);
+    logMetaDiagnostics({ stage: "token_type_probe", detail: systemUser === undefined ? "indeterminate" : systemUser ? "system_user_suat" : "user_token" });
+    if (systemUser === true) {
       return { ok: true, accessToken: short.access_token, expiresIn: undefined, systemUser: true };
     }
-    const long = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, grant_type: "fb_exchange_token", fb_exchange_token: short.access_token });
+    const long = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, grant_type: "fb_exchange_token", fb_exchange_token: short.access_token }, "longlived_exchange");
+    logMetaDiagnostics({ stage: "code_exchange", detail: "ok", metaErrorCode: undefined });
     return { ok: true, accessToken: long.access_token!, expiresIn: long.expires_in ?? 3600, systemUser: false };
   } catch { return { ok: false, error: "No se pudo completar OAuth de Meta; vuelve a autorizar." }; }
 }
@@ -196,14 +221,21 @@ export async function exchangeMetaCodeForToken(input: { code: string; clientId: 
  * back to fb_exchange_token, which fails harmlessly if the token is a SUAT.
  */
 async function probeBusinessIntegrationToken(accessToken: string): Promise<boolean | undefined> {
+  let response: Response;
   try {
-    const response = await fetch(`${META_GRAPH_BASE}/me?fields=client_business_id`, {
+    response = await fetch(`${META_GRAPH_BASE}/me?fields=client_business_id`, {
       headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(20000), redirect: "error",
     });
-    if (!response.ok) return undefined;
-    const data = await response.json() as { client_business_id?: unknown };
-    return typeof data.client_business_id === "string" && data.client_business_id.length > 0;
-  } catch { return undefined; }
+  } catch (error) {
+    logMetaDiagnostics({ stage: "token_type_probe", detail: "transport_error" });
+    return undefined;
+  }
+  let data: { client_business_id?: unknown; error?: { code?: number } } = {};
+  try { data = await response.json() as typeof data; } catch { logMetaDiagnostics({ stage: "token_type_probe", detail: "non_json_response", httpStatus: response.status }); return undefined; }
+  if (typeof data.client_business_id === "string" && data.client_business_id.length > 0) return true;
+  if (!response.ok || data.error) logMetaDiagnostics({ stage: "token_type_probe", detail: "probe_rejected", httpStatus: response.status, metaErrorCode: data.error?.code });
+  else logMetaDiagnostics({ stage: "token_type_probe", detail: "no_client_business_id", httpStatus: response.status });
+  return undefined;
 }
 export async function fetchMetaPermissions(accessToken: string): Promise<string[]> {
   const data = await graph("me/permissions", accessToken);

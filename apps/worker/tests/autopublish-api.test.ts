@@ -156,6 +156,39 @@ test("Unified Login SUAT: no fb_exchange_token, delegated page token, permission
   } finally { globalThis.fetch = original; }
 });
 
+test("OAuth failure exposes only safe diagnostics: stages and Meta error codes, never secrets", async () => {
+  const { call } = await api();
+  const start = await call("/connections", { platform: "facebook" });
+  const { state } = await start.json() as any;
+  const original = globalThis.fetch;
+  const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/oauth/access_token")) return Response.json({ error: { code: 100, message: "invalid redirect" } }, { status: 400 });
+    throw new Error(`Unexpected network ${url.pathname}`);
+  };
+  try {
+    const res = await call(`/connections/callback?state=${state}&code=secret-code-value`);
+    assert.equal(res.status, 400);
+    const body = await res.json() as any;
+    assert.equal(body.error, "No se pudo completar OAuth de Meta; vuelve a autorizar.");
+    assert.ok(!body.error.includes("100") && !body.error.includes("redirect"), "browser never sees Meta internals");
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  assert.ok(diags.some(d => d.stage === "state_check" && d.detail === "ok"));
+  assert.equal(diags.find(d => d.stage === "code_exchange_with_redirect_uri")?.metaErrorCode, 100);
+  assert.equal(diags.find(d => d.stage === "code_exchange_with_redirect_uri")?.httpStatus, 400);
+  assert.ok(diags.some(d => d.stage === "code_exchange_without_redirect_uri" && d.metaErrorCode === 100));
+  for (const d of diags) {
+    assert.ok(!JSON.stringify(d).includes("secret-code-value"), "code never logged");
+    assert.ok(!JSON.stringify(d).includes(state), "state never logged");
+    assert.ok(!JSON.stringify(d).includes("synthetic-app-secret"), "secret never logged");
+    const allowed = new Set(["diag", "stage", "detail", "httpStatus", "metaErrorCode"]);
+    assert.ok(Object.keys(d).every(k => allowed.has(k)), `diagnostic keys are stage/category only: ${JSON.stringify(d)}`);
+  }
+});
+
 test("Marketing references must remain approved and unchanged at delivery", async () => {
   const { st, env } = await fixture(); const mock = mockGraph();
   const record = (await jobs.getAutoPublishJob(st, "job"))!.record;
