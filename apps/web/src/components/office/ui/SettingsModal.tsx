@@ -62,7 +62,17 @@ export default function SettingsModal({
   const [tunnelSaving, setTunnelSaving] = useState(false)
   const [tunnelMessage, setTunnelMessage] = useState<string | null>(null)
   const [showTunnelToken, setShowTunnelToken] = useState(false)
+  const isCanary = typeof window !== "undefined" && window.location.hostname.endsWith(".workers.dev");
+  const cloudDisabled = !isCanary;
+  const cloudTitle = isCanary
+    ? "Cambia al modo Cloud (Worker/D1). Los datos se guardan en la base de datos del canario."
+    : "Pendiente de configuración — el modo Cloud (Worker/D1) no está disponible en este entorno.";
   const [storageMode, setStorageModeState] = useState<StorageMode>(getStorageMode())
+  const cloudHint = storageMode === "cloud"
+    ? isCanary
+      ? "Modo Cloud activo: los datos se guardan en D1 del canario (lindev-office-d1)."
+      : "Pendiente de configuración: el modo Cloud aún no está disponible."
+    : "Los datos se guardan en localStorage del navegador.";
   const configData = useOfficeStore((s) => s.configData)
   const configResult = useOfficeStore((s) => s.configResult)
 
@@ -290,21 +300,23 @@ export default function SettingsModal({
             Local
           </button>
           <button
-            disabled
+            disabled={cloudDisabled}
             onClick={() => { setStorageModeState("cloud"); setStorageMode("cloud") }}
             className={cn(
-              "px-3 py-1.5 text-xs rounded border font-mono text-opacity-50 cursor-not-allowed transition-colors",
+              "px-3 py-1.5 text-xs rounded border font-mono transition-colors cursor-pointer",
               storageMode === "cloud"
-                ? "border-accent/40 bg-accent/10 text-accent/60"
-                : "border-muted-foreground/30 bg-transparent text-muted-foreground/50"
+                ? "border-accent bg-accent/10 text-accent"
+                : isCanary
+                  ? "border-accent/40 bg-transparent text-accent"
+                  : "border-muted-foreground/30 bg-transparent text-muted-foreground/50 cursor-not-allowed"
             )}
-            title="Pendiente de configuración — el modo Cloud (Worker/D1) no está disponible en este entorno."
+            title={cloudTitle}
           >
             Cloud (Worker/D1)
           </button>
         </div>
         <div className="text-[10px] text-muted-foreground mt-1 pl-[112px]">
-          {storageMode === "cloud" ? "Pendiente de configuración: el modo Cloud aún no está disponible." : "Los datos se guardan en localStorage del navegador."}
+          {cloudHint}
         </div>
       </div>
 

@@ -67,6 +67,7 @@ const SocialMediaView = dynamic(() => import("@/components/departments/SocialMed
 const SalesCenterView = dynamic(() => import("@/components/departments/SalesCenterView"), { ssr: false });
 const ProjectsView = dynamic(() => import("@/components/departments/ProjectsView"), { ssr: false });
 const AnalyticsView = dynamic(() => import("@/components/departments/AnalyticsView"), { ssr: false });
+const LinDevAiView = dynamic(() => import("@/components/departments/LinDevAiView"), { ssr: false });
 
 /** Sentinel that triggers loadMore when scrolled into view */
 function LoadMoreSentinel({ onLoadMore }: { onLoadMore: () => void }) {
@@ -250,7 +251,7 @@ export default function OfficePage() {
   const [currentDepartment, setCurrentDepartment] = useState<DepartmentKey>("dashboard");
   useEffect(() => {
     const savedDept = localStorage.getItem("lindev-active-department") as DepartmentKey | null;
-    if (savedDept && ["dashboard", "office", "marketing", "social", "sales", "projects", "analytics"].includes(savedDept)) {
+    if (savedDept && ["dashboard", "office", "marketing", "social", "sales", "projects", "analytics", "ai"].includes(savedDept)) {
       setCurrentDepartment(savedDept);
     }
   }, []);
@@ -509,6 +510,12 @@ export default function OfficePage() {
   }, []);
 
   useEffect(() => {
+    const isCanary = typeof window !== "undefined" && window.location.hostname.endsWith(".workers.dev");
+
+    // En el canario (Cloudflare Workers) no hay gateway local: omitir check de conexión
+    // y entrar directamente a la oficina sin rol ni backend de Office.
+    if (isCanary) return;
+
     const conn = getConnection();
     if (!conn || !conn.sessionToken) {
       if (conn && !conn.sessionToken) {
@@ -1267,6 +1274,9 @@ export default function OfficePage() {
 
   let departmentContent: React.ReactNode = null;
   switch (currentDepartment) {
+    case "ai":
+      departmentContent = <LinDevAiView />;
+      break;
     case "dashboard":
       departmentContent = <DashboardView onNavigate={(dept) => handleDepartmentChange(dept as DepartmentKey)} />;
       break;

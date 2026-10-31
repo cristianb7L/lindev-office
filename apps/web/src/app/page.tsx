@@ -22,6 +22,13 @@ export default function Home() {
     } catch {
       // storage not available
     }
+
+    // En entorno canario (Cloudflare Workers), ir directo a la oficina
+    // sin requerir conexión a gateway local.
+    if (typeof window !== "undefined" && window.location.hostname.endsWith(".workers.dev")) {
+      setShowSplash(false);
+      router.replace("/office");
+    }
   }, [router]);
 
   const handleComplete = useCallback(() => {

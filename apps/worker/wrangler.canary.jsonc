@@ -4,9 +4,9 @@
 //   Despliegue (requiere una vez `wrangler login`):
 //     pnpm --filter lindev-office-worker deploy:canary
 //
-// - Name: lindev-office-canary (Worker aparte del real, aislamiento total).
-// - Assets: ./canary (una página estática) con run_worker_first=true:
-//   sin sesión NO hay HTML ni estáticos (prueba el requisito de cobertura).
+  // - Name: lindev-office-canary (Worker aparte del real, aislamiento total).
+  // - Assets: ../web/out (build estático de Next.js con Marketing Studio) con
+  //   run_worker_first=true: sin sesión NO hay HTML ni estáticos.
 // - Variables PÚBLICAS: GH_CLIENT_ID, OWNER_GITHUB_ID (cada id es público).
 // - SECRETOS (jamás aquí): SESSION_SECRET, GH_CLIENT_SECRET via
 //   `wrangler secret put` separando producción/canario.
@@ -16,7 +16,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-10-29",
   "assets": {
-    "directory": "./canary",
+    "directory": "../web/out",
     "binding": "ASSETS",
     "run_worker_first": true
   },
