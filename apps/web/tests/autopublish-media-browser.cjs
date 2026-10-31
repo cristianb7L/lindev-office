@@ -39,7 +39,7 @@ const designs = ['post', 'carousel', 'story', 'reel'].map(format => {
     })().catch(e => document.body.textContent = JSON.stringify({error: e.message}));
   `, resolveDir: path.resolve(__dirname, '..'), loader: 'ts' }, bundle: true, platform: 'browser', outfile: path.join(temporary, 'test.js') });
   fs.writeFileSync(path.join(temporary, 'test.html'), '<!doctype html><meta charset="utf-8"><body>Loading<script src="test.js"></script>');
-  const child = spawnSync(chrome, ['--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check', '--disable-sync', `--user-data-dir=${temporary}/profile`, '--dump-dom', '--virtual-time-budget=15000', `file://${temporary}/test.html`], { encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+  const child = spawnSync(chrome, ['--headless=new', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--no-default-browser-check', '--disable-sync', `--user-data-dir=${temporary}/profile`, '--dump-dom', '--virtual-time-budget=30000', `file://${temporary}/test.html`], { encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
   if (child.error) throw child.error;
   assert.equal(child.status, 0, child.stderr.slice(-2000));
   fs.writeFileSync(path.join(temporary, "result.html"), child.stdout);

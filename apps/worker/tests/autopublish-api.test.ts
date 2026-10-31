@@ -4,7 +4,7 @@ import worker from "../src/index";
 import { issueSession } from "../src/session";
 import { fixture, jpeg, mockGraph, NOW } from "./autopublish-helpers";
 import * as jobs from "../src/db/autopublish-store";
-import { encryptToken, decryptToken, requiredScopes, publishToMeta } from "../src/meta/connector";
+import { encryptToken, decryptToken, requiredScopes, publishToMeta, buildMetaAuthorizeUrl } from "../src/meta/connector";
 import { mediaUrls, saveMedia, jpegDimensions } from "../src/autopublish/media";
 import { LocalD1Database } from "./sqlite-local.cjs";
 import { safeApi } from "../src/http";
@@ -75,6 +75,13 @@ test("OAuth state is owner-bound, one-use, expiry checked; page selection encryp
   const { state, authorizeUrl } = await start.json() as any;
   assert.equal(new URL(authorizeUrl).searchParams.get("client_id"), "123");
   assert.equal(new URL(authorizeUrl).searchParams.get("redirect_uri"), `${origin}/api/v1/autopublish/connections/callback`);
+  // Unified Login: config_id replaces scope; permissions come from the Meta login configuration.
+  assert.equal(new URL(authorizeUrl).searchParams.get("config_id"), "987654321");
+  assert.equal(new URL(authorizeUrl).searchParams.get("scope"), null);
+  // Legacy Facebook Login: scope requested inline when no config_id is configured.
+  const legacy = buildMetaAuthorizeUrl({ clientId: "123", redirectUri: `${origin}/callback`, state: "s", platform: "facebook" });
+  assert.equal(new URL(legacy).searchParams.get("scope"), "pages_read_engagement,pages_manage_posts,pages_show_list");
+  assert.equal(new URL(legacy).searchParams.get("config_id"), null);
   const original = globalThis.fetch; let exchanges = 0;
   globalThis.fetch = async input => {
     const url = new URL(String(input)); assert.equal(url.hostname, "graph.facebook.com");

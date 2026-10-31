@@ -54,11 +54,18 @@ preparar lotes grandes. Los JPEG se conservan para reintentos y auditoría.
 
 ## Conexión oficial pendiente
 
-Usar una aplicación de Meta con Facebook Login y el caso de uso de administración
-publicación de páginas/Instagram. Esta implementación usa **Graph API v25.0**
-fijada en `src/meta/connector.ts`; no afirma usar la versión más reciente.
+Usar una aplicación de Meta con **Unified Login** (Facebook Login for Business) y
+el caso de uso de administración publicación de páginas/Instagram. Esta
+implementación usa **Graph API v25.0** fijada en `src/meta/connector.ts`; no
+afirma usar la versión más reciente.
 
-Permisos solicitados:
+La URL de autorización incluye `config_id` cuando se configura
+`META_LOGIN_CONFIG_ID`; en ese modo los permisos vienen de la configuración de
+login del panel de Meta (y no se envía `scope`). Si la variable está ausente,
+el conector vuelve al flujo clásico y pide los mismos permisos por `scope`.
+
+Permisos requeridos (deben estar en la configuración de login o solicitarse por
+`scope` en su ausencia; todos son válidos para Unified Login):
 
 - Facebook: `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`.
 - Instagram mediante Facebook Login: `pages_show_list`, `pages_read_engagement`,
@@ -78,6 +85,7 @@ configuraciones, **no escritas ni modificadas durante esta tarea**:
 | --- | --- | --- |
 | `META_APP_ID` | Variable pública | Aplicación oficial |
 | `META_APP_SECRET` | Worker Secret | Intercambio OAuth/debug de tokens |
+| `META_LOGIN_CONFIG_ID` | Variable pública | Unified Login `config_id`; los permisos se definen en la configuración de login de Meta |
 | `META_ENCRYPTION_SECRET` | Worker Secret independiente, aleatorio | AES-GCM/HKDF de tokens en D1; conservar estable |
 | `AUTOPUBLISH_PUBLIC_ORIGIN` | Variable pública | Origen HTTPS del Worker existente, sin ruta ni query |
 | `AUTOPUBLISH_ENABLED` | Variable, ausente o `false` por defecto | `true` habilita llamadas de publicación; no configura cron |

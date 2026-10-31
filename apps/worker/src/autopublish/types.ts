@@ -5,6 +5,8 @@ export interface AutoPublishEnv {
   OWNER_GITHUB_ID?: string;
   META_APP_ID?: string;
   META_APP_SECRET?: string;
+  /** Unified Login (Facebook Login for Business) config_id; optional legacy-compat. */
+  META_LOGIN_CONFIG_ID?: string;
   META_ENCRYPTION_SECRET?: string;
   /** Explicit opt-in; absent/false means NO publishing, including manual calls. */
   AUTOPUBLISH_ENABLED?: string;

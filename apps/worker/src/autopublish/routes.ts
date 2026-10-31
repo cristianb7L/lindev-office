@@ -19,7 +19,7 @@ async function bodyOf(request: Request): Promise<Record<string, unknown>> {
 }
 function oauthConfig(env: AutoPublishEnv) {
   if (!env.META_APP_ID || !env.META_APP_SECRET || !env.META_ENCRYPTION_SECRET) throw new StoreError("storage", "Configurar META_APP_ID, META_APP_SECRET y META_ENCRYPTION_SECRET en el Worker");
-  return { clientId: env.META_APP_ID, clientSecret: env.META_APP_SECRET, secret: env.META_ENCRYPTION_SECRET, redirectUri: `${publicOrigin(env)}/api/v1/autopublish/connections/callback` };
+  return { clientId: env.META_APP_ID, clientSecret: env.META_APP_SECRET, secret: env.META_ENCRYPTION_SECRET, loginConfigId: env.META_LOGIN_CONFIG_ID, redirectUri: `${publicOrigin(env)}/api/v1/autopublish/connections/callback` };
 }
 async function getSchedule(st: OwnerStore): Promise<WeeklySchedule> {
   const saved = await marketing.metaGet(st, "autopublish_weekly_schedule");
@@ -42,7 +42,7 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
   const st: OwnerStore = { db: env.DB, ownerId: session.id };
   const [resource, id, action, extra] = url.pathname.split("/").filter(Boolean).slice(3);
   if (extra) return json(404, { ok: false, error: "ruta no encontrada" });
-  if (resource === "status" && request.method === "GET") return json(200, { ok: true, enabled: env.AUTOPUBLISH_ENABLED === "true", timezone: "America/Bogota", time: "12:00", formats: { instagram: ["post", "carousel", "historia"], facebook: ["post", "carousel"] }, configured: !!(env.META_APP_ID && env.META_APP_SECRET && env.META_ENCRYPTION_SECRET && env.AUTOPUBLISH_PUBLIC_ORIGIN) });
+  if (resource === "status" && request.method === "GET") return json(200, { ok: true, enabled: env.AUTOPUBLISH_ENABLED === "true", timezone: "America/Bogota", time: "12:00", formats: { instagram: ["post", "carousel", "historia"], facebook: ["post", "carousel"] }, configured: !!(env.META_APP_ID && env.META_APP_SECRET && env.META_ENCRYPTION_SECRET && env.AUTOPUBLISH_PUBLIC_ORIGIN), unifiedLogin: !!env.META_LOGIN_CONFIG_ID });
   if (resource === "media" && !id && request.method === "POST") {
     const body = await bodyOf(request);
     return json(201, { ok: true, media: await saveMedia(st, body.base64) });
@@ -58,7 +58,7 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
       await st.db.prepare("DELETE FROM auto_publish_oauth WHERE owner_id = ? AND expires_at < ?").bind(st.ownerId, Date.now()).run();
       await st.db.prepare("INSERT INTO auto_publish_oauth(state, owner_id, data, expires_at) VALUES (?, ?, ?, ?)")
         .bind(state, st.ownerId, JSON.stringify({ kind: "authorize", platform, redirectUri: cfg.redirectUri }), Date.now() + 600_000).run();
-      return json(200, { ok: true, authorizeUrl: buildMetaAuthorizeUrl({ clientId: cfg.clientId, redirectUri: cfg.redirectUri, state, platform }), state });
+      return json(200, { ok: true, authorizeUrl: buildMetaAuthorizeUrl({ clientId: cfg.clientId, redirectUri: cfg.redirectUri, state, platform, loginConfigId: cfg.loginConfigId }), state });
     }
     if (id === "callback" && request.method === "GET") {
       const cfg = oauthConfig(env);
@@ -72,7 +72,7 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
       const exchanged = await exchangeMetaCodeForToken({ code, clientId: cfg.clientId, clientSecret: cfg.clientSecret, redirectUri: claims.redirectUri });
       if (!exchanged.ok) return json(400, { ok: false, error: exchanged.error });
       const scopes = await fetchMetaPermissions(exchanged.accessToken);
-      if (!requiredScopes(claims.platform).every(s => scopes.includes(s))) fail("Meta no concedió todos los permisos requeridos");
+      if (!requiredScopes(claims.platform).every(s => scopes.includes(s))) fail(cfg.loginConfigId ? "La configuración de Unified Login en Meta no incluye todos los permisos requeridos; edítala en el panel de Meta" : "Meta no concedió todos los permisos requeridos");
       const accounts = await fetchMetaAccounts({ accessToken: exchanged.accessToken });
       if (!accounts.ok) return json(400, { ok: false, error: accounts.error });
       const pages = accounts.pages.filter(p => p.access_token && (!p.tasks || p.tasks.some(t => ["CREATE_CONTENT", "MANAGE", "PROFILE_PLUS_FULL_CONTROL", "PROFILE_PLUS_CREATE_CONTENT"].includes(t))) && (claims.platform === "facebook" || p.instagram_business_account));

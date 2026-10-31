@@ -105,25 +105,33 @@ export function buildMetaAuthorizeUrl({
   redirectUri,
   state,
   platform,
+  loginConfigId,
 }: {
   clientId: string;
   redirectUri: string;
   state: string;
   platform: "instagram" | "facebook";
+  /** Unified Login (Facebook Login for Business) configuration ID; e.g. "1850930915959519". */
+  loginConfigId?: string;
 }): string {
-  const scopes =
-    platform === "instagram"
-      ? "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement"
-      : "pages_read_engagement,pages_manage_posts,pages_show_list";
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
     state,
-    scope: scopes,
     response_type: "code",
     auth_type: "rerequest",
     display: "page",
   });
+  if (loginConfigId) {
+    // Unified Login: permissions come from the login configuration in the Meta
+    // App Dashboard; scope must not be sent alongside config_id.
+    params.set("config_id", loginConfigId);
+    params.set("override_default_response_type", "true");
+  } else {
+    params.set("scope", platform === "instagram"
+      ? "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement"
+      : "pages_read_engagement,pages_manage_posts,pages_show_list");
+  }
   return `${META_OAUTH_BASE}?${params.toString()}`;
 }
 
