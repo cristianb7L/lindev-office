@@ -14,8 +14,8 @@ import {
   Plus,
   Sparkles,
 } from "lucide-react";
-import type { ContentItem, ContentStatus } from "@/lib/marketing-storage";
-import { deleteContent, saveContent, sanitizeNoHashtags } from "@/lib/marketing-storage";
+import type { ContentItem, ContentStatus } from "@/lib/storage-provider";
+import { deleteContent, saveContent, sanitizeNoHashtags } from "@/lib/storage-provider";
 import { downloadCarouselZip } from "@/lib/carousel-exporter";
 import { getCreativeDesigns } from "@/lib/creative-engine/storage";
 import { downloadCreativeZip } from "@/lib/creative-engine/exporter";
@@ -105,28 +105,27 @@ export default function ContentLibrary({
     }
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     if (confirm("¿Estás seguro de eliminar este contenido?")) {
-      deleteContent(id);
+      await deleteContent(id);
       onRefresh();
     }
   };
 
-  const handleStatusChange = (item: ContentItem, newStatus: ContentStatus) => {
-    saveContent({
+  const handleStatusChange = async (item: ContentItem, newStatus: ContentStatus) => {
+    await saveContent({
       ...item,
       status: newStatus,
     });
     onRefresh();
   };
 
-  const handleDuplicate = (item: ContentItem) => {
-    saveContent({
+  const handleDuplicate = async (item: ContentItem) => {
+    await saveContent({
       ...item,
       id: undefined,
       title: `${item.title} (Copia)`,
       status: "Borrador",
-      // Las copias se desvinculan del diseño para editarlas de forma independiente.
       ...(item.designId ? { designId: undefined } : {}),
     });
     onRefresh();

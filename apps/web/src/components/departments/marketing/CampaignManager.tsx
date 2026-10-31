@@ -13,8 +13,8 @@ import {
   Layers,
   Sparkles,
 } from "lucide-react";
-import type { Campaign, CampaignStatus, ContentItem } from "@/lib/marketing-storage";
-import { saveCampaign, deleteCampaign } from "@/lib/marketing-storage";
+import type { Campaign, CampaignStatus, ContentItem } from "@/lib/storage-provider";
+import { saveCampaign, deleteCampaign } from "@/lib/storage-provider";
 
 interface CampaignManagerProps {
   campaigns: Campaign[];
@@ -62,11 +62,11 @@ export default function CampaignManager({
     setShowModal(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
 
-    saveCampaign({
+    await saveCampaign({
       id: editingCampaign?.id,
       name,
       objective,
@@ -77,13 +77,13 @@ export default function CampaignManager({
     });
 
     setShowModal(false);
-    onRefresh();
+    await onRefresh();
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     if (confirm("¿Eliminar esta campaña? Los contenidos asociados permanecerán guardados.")) {
-      deleteCampaign(id);
-      onRefresh();
+      await deleteCampaign(id);
+      await onRefresh();
     }
   };
 

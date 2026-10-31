@@ -21,7 +21,7 @@ import {
   createDefaultSlides,
   type ContentItem,
   type Campaign,
-} from "@/lib/marketing-storage";
+} from "@/lib/storage-provider";
 import { contentItemToDesign, designFieldsForLinkedItem } from "@/lib/creative-engine/bridge";
 import type { CreativeDesignRecord } from "@/lib/creative-engine/types";
 
@@ -42,9 +42,9 @@ export default function MarketingStudioView() {
   const [creativeBrief, setCreativeBrief] = useState<{ campaignId?: string; scheduledDate?: string } | null>(null);
 
   // Load real data from storage on mount
-  const refreshData = () => {
-    setContents(getContents());
-    setCampaigns(getCampaigns());
+  const refreshData = async () => {
+    setContents(await getContents());
+    setCampaigns(await getCampaigns());
   };
 
   useEffect(() => {
@@ -81,21 +81,20 @@ export default function MarketingStudioView() {
     setActiveTab("editor");
   };
 
-  const handleDesignSaved = (design: CreativeDesignRecord) => {
-    // Proyecta título, estado, caption y slides del diseño en sus filas vinculadas.
-    const linked = getContents().filter((item) => item.designId === design.id);
-    for (const item of linked) saveContent({ ...item, ...designFieldsForLinkedItem(design) });
+  const handleDesignSaved = async (design: CreativeDesignRecord) => {
+    const linked = (await getContents()).filter((item) => item.designId === design.id);
+    for (const item of linked) await saveContent({ ...item, ...designFieldsForLinkedItem(design) });
     if (linked.length > 0) refreshData();
   };
 
-  const handleSaveFromEditor = (updated: ContentItem) => {
-    const saved = saveContent(updated);
+  const handleSaveFromEditor = async (updated: ContentItem) => {
+    const saved = await saveContent(updated);
     setEditingContent(saved);
     refreshData();
   };
 
-  const handleSendToLibrary = (item: ContentItem) => {
-    saveContent(item);
+  const handleSendToLibrary = async (item: ContentItem) => {
+    await saveContent(item);
     setEditingContent(null);
     refreshData();
     setActiveTab("library");

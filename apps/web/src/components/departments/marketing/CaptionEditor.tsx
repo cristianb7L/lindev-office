@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Copy, Check, FileText, AlertCircle, Sparkles } from "lucide-react";
-import { sanitizeNoHashtags } from "@/lib/marketing-storage";
+import { sanitizeNoHashtags } from "@/lib/storage-provider";
 
 interface CaptionEditorProps {
   value: string;

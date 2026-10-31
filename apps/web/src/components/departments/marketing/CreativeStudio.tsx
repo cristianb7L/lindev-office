@@ -8,7 +8,7 @@ import { getCreativeDesigns, saveCreativeDesign } from "@/lib/creative-engine/st
 import { designToContentItem, deriveDesignCaption } from "@/lib/creative-engine/bridge";
 import { AVAILABLE_FAMILY_IDS, createStarterContent, FORMAT_LABELS, INITIAL_FAMILIES, isFamilyAvailable, REEL_DURATION, renderCreativeSvg } from "@/lib/creative-engine/renderers";
 import { downloadCreativeZip } from "@/lib/creative-engine/exporter";
-import { sanitizeNoHashtags, type Campaign, type ContentItem } from "@/lib/marketing-storage";
+import { sanitizeNoHashtags, type Campaign, type ContentItem } from "@/lib/storage-provider";
 import type { CommercialObjective, ContentFormat, CreativeDesignRecord, CreativeProposal, StructuredContent, TargetAudience } from "@/lib/creative-engine/types";
 
 const fieldClass = "w-full rounded-lg border border-[#303050] bg-[#09091b] px-3 py-2 text-xs text-white focus:outline-none focus:border-[#00C2FF]";

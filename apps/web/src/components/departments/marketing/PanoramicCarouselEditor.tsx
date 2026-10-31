@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import { LinDevStar } from "@/components/brand/LinDevLogo";
 import CaptionEditor from "./CaptionEditor";
 import { downloadCarouselZip } from "@/lib/carousel-exporter";
-import type { ContentItem, CarouselSlideData, ContentStatus } from "@/lib/marketing-storage";
+import type { ContentItem, CarouselSlideData, ContentStatus } from "@/lib/storage-provider";
 import {
   Download,
   Save,

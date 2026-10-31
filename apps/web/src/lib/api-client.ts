@@ -1,5 +1,7 @@
 "use client";
 
+import type { AiChatInput, AiHistory, AiTurn } from "@office/shared/ai";
+
 /**
  * Cliente API centralizado para LinDev Office — Fase 3.2.2.
  *
@@ -162,17 +164,28 @@ export class ApiClient {
     if (!res.ok) {
       let detail: Record<string, unknown> | undefined;
       let kind: ApiError["kind"] = httpStatusToKind(res.status);
+      let message = `error ${res.status}`;
       try {
         const body = await res.json() as { error?: string; detail?: Record<string, unknown>; kind?: string };
         kind = body.kind ? (body.kind as ApiError["kind"]) : httpStatusToKind(res.status);
         detail = body.detail;
-        throw new ApiRequestError(body.error || `error ${res.status}`, res.status, kind, detail);
+        message = body.error || message;
       } catch {
-        throw new ApiRequestError(`error ${res.status}`, res.status, kind);
+        // A non-JSON error still retains its HTTP status.
       }
+      throw new ApiRequestError(message, res.status, kind, detail);
     }
 
     return (await res.json()) as T;
+  }
+
+  // ── LinDev AI (always authenticated server API) ──
+  async getAiChat(conversationId?: string): Promise<AiHistory> {
+    return this.request(`/ai/chat${conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ""}`, { method: "GET", cache: "no-store" });
+  }
+
+  async sendAiChat(input: AiChatInput): Promise<{ ok: boolean; turn: AiTurn }> {
+    return this.request("/ai/chat", { method: "POST", body: input });
   }
 
   // ── Campaigns ──

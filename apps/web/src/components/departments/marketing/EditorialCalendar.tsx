@@ -9,7 +9,7 @@ import {
   Layers,
   Sparkles,
 } from "lucide-react";
-import type { ContentItem, Campaign } from "@/lib/marketing-storage";
+import type { ContentItem, Campaign } from "@/lib/storage-provider";
 import { rowFormatLabel } from "@/lib/creative-engine/bridge";
 
 interface EditorialCalendarProps {

@@ -6,6 +6,7 @@ import type { OfficeLayout } from '../types'
 import { sendCommand } from '@/lib/connection'
 import { useOfficeStore } from '@/store/office-store'
 import { APP_VERSION, APP_BUILD_TIME } from '@/lib/appMeta'
+import { getStorageMode, setStorageMode, type StorageMode } from '@/lib/storage-provider'
 import TermModal from './primitives/TermModal'
 import TermButton from './primitives/TermButton'
 import TermInput from './primitives/TermInput'
@@ -61,6 +62,7 @@ export default function SettingsModal({
   const [tunnelSaving, setTunnelSaving] = useState(false)
   const [tunnelMessage, setTunnelMessage] = useState<string | null>(null)
   const [showTunnelToken, setShowTunnelToken] = useState(false)
+  const [storageMode, setStorageModeState] = useState<StorageMode>(getStorageMode())
   const configData = useOfficeStore((s) => s.configData)
   const configResult = useOfficeStore((s) => s.configResult)
 
@@ -268,6 +270,42 @@ export default function SettingsModal({
           <span>Sound Notifications</span>
           <span className={checkboxCls(soundEnabled)}>{soundEnabled ? '\u2713' : ''}</span>
         </button>
+      </div>
+
+      {/* ---- Storage Mode ---- */}
+      <div className="border-b border-term-border-dim pb-3 mb-3">
+        <div className="flex items-center gap-1.5 mb-2">
+          <span className="text-[13px] text-foreground font-medium">Storage Mode</span>
+        </div>
+        <div className="flex gap-2 pl-[112px]">
+          <button
+            onClick={() => { setStorageModeState("local"); setStorageMode("local") }}
+            className={cn(
+              "px-3 py-1.5 text-xs rounded border font-mono transition-colors",
+              storageMode === "local"
+                ? "border-accent bg-accent/20 text-accent"
+                : "border-muted-foreground/30 bg-transparent text-muted-foreground hover:border-muted-foreground"
+            )}
+          >
+            Local
+          </button>
+          <button
+            disabled
+            onClick={() => { setStorageModeState("cloud"); setStorageMode("cloud") }}
+            className={cn(
+              "px-3 py-1.5 text-xs rounded border font-mono text-opacity-50 cursor-not-allowed transition-colors",
+              storageMode === "cloud"
+                ? "border-accent/40 bg-accent/10 text-accent/60"
+                : "border-muted-foreground/30 bg-transparent text-muted-foreground/50"
+            )}
+            title="Pendiente de configuración — el modo Cloud (Worker/D1) no está disponible en este entorno."
+          >
+            Cloud (Worker/D1)
+          </button>
+        </div>
+        <div className="text-[10px] text-muted-foreground mt-1 pl-[112px]">
+          {storageMode === "cloud" ? "Pendiente de configuración: el modo Cloud aún no está disponible." : "Los datos se guardan en localStorage del navegador."}
+        </div>
       </div>
 
       {/* ---- Console Grid ---- */}
