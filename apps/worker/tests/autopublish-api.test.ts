@@ -4,7 +4,7 @@ import worker from "../src/index";
 import { issueSession } from "../src/session";
 import { fixture, jpeg, mockGraph, NOW } from "./autopublish-helpers";
 import * as jobs from "../src/db/autopublish-store";
-import { encryptToken, decryptToken, requiredScopes, publishToMeta, buildMetaAuthorizeUrl } from "../src/meta/connector";
+import { encryptToken, decryptToken, requiredScopes, publishToMeta, buildMetaAuthorizeUrl, exchangeMetaCodeForToken } from "../src/meta/connector";
 import { mediaUrls, saveMedia, jpegDimensions } from "../src/autopublish/media";
 import { LocalD1Database } from "./sqlite-local.cjs";
 import { safeApi } from "../src/http";
@@ -191,6 +191,38 @@ test("transport_error self-heals: minimal fetch (no signal/redirect) recovers th
   assert.ok(noisy.length >= 2 && noisy.every(d => d.errorName === "TypeError"), "original exception name logged, no message");
   assert.ok(diags.filter(d => d.detail === "minimal_fetch_recovered").length >= 2, "recovery recorded");
   assert.ok(!lines.join(" ").includes("secret-code-value") && !lines.join(" ").includes(state), "no secrets in diagnostics");
+});
+
+test("SUAT probe self-heals transport error and never passes a system user through fb_exchange_token", async () => {
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  let fbExchangeCalls = 0, probeMinimalRecovered = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/oauth/access_token")) {
+      if (init && "signal" in init && init.signal) { const reject = new TypeError("init"); throw reject; }
+      if (url.searchParams.get("grant_type") === "fb_exchange_token") { fbExchangeCalls++; return Response.json({ access_token: "wrong" }); }
+      return Response.json({ access_token: "suat-short" });
+    }
+    if (url.pathname.endsWith("/me")) {
+      if (init && "signal" in init && init.signal) { const reject = new TypeError("init"); throw reject; }
+      probeMinimalRecovered++;
+      return Response.json({ client_business_id: "biz-1", id: "su" });
+    }
+    throw new Error(`Unexpected network ${url.pathname}`);
+  };
+  try {
+    const exchanged = await exchangeMetaCodeForToken({ code: "c", clientId: "1", clientSecret: "2", redirectUri: "https://x/y" });
+    assert.equal(exchanged.ok, true);
+    assert.equal(exchanged.systemUser, true, "SUAT detected through recovered probe");
+    assert.equal(exchanged.accessToken, "suat-short");
+    assert.equal(fbExchangeCalls, 0, "system user token must NOT reach fb_exchange_token");
+    assert.ok(probeMinimalRecovered >= 1, "probe recovered on minimal transport");
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  assert.ok(diags.some(d => d.stage === "token_type_probe" && d.detail === "transport_error" && d.errorName === "TypeError"));
+  assert.ok(!diags.some(d => d.stage === "longlived_exchange"), "no long-lived extension for SUAT");
+  assert.ok(!lines.join(" ").includes("suat-short") && !lines.join(" ").includes("biz-1"), "tokens and business ids never logged");
 });
 
 test("OAuth failure exposes only safe diagnostics: stages and Meta error codes, never secrets", async () => {  const { call } = await api();

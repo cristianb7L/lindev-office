@@ -144,18 +144,16 @@ class GraphFailure extends Error {
   }
 }
 /** No raw Meta message is persisted: error messages can contain access tokens/URLs. */
-async function graph(path: string, token: string, body?: Record<string, unknown>, commit = false): Promise<any> {
-  let response: Response;
+async function graph(path: string, token: string, body?: Record<string, unknown>, commit = false, stage = "publish"): Promise<any> {
+  let response: Response | undefined;
   let data: any;
-  try {
-    response = await fetch(`${META_GRAPH_BASE}/${path}`, {
-      method: body ? "POST" : "GET",
-      headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: exchangeTimeoutSignal(), redirect: "error",
-    });
-    data = await response.json();
-  } catch { throw new GraphFailure(undefined, !commit, commit); }
+  response = await metaFetch(stage, `${META_GRAPH_BASE}/${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response) { logMetaDiagnostics({ stage, detail: `unresolved_after_retry|commit:${commit ? 1 : 0}` }); throw new GraphFailure(undefined, !commit, commit); }
+  try { data = await response.json(); } catch { throw new GraphFailure(undefined, !commit, commit); }
   if (!response.ok || data.error) {
     const code = data.error?.code;
     const transient = response.status === 429 || response.status >= 500 || data.error?.is_transient === true || [1, 2, 4, 17, 32, 613].includes(code);
@@ -191,26 +189,30 @@ function diagnosticFromError(error: unknown): { errorName?: string; causeName?: 
     causeName: typeof err?.cause?.name === "string" ? err.cause.name : undefined,
     causeCode: (typeof err?.cause?.code === "string" || typeof err?.cause?.code === "number") ? err.cause.code : undefined };
 }
+/**
+ * Unified Meta transport: full init first; if the runtime rejects an init
+ * option (signal/redirect), retry once with core options only. Proven by
+ * production diagnostics: minimal fetch recovers every rejected full call.
+ */
+async function metaFetch(stage: string, url: string, init: RequestInit): Promise<Response | undefined> {
+  try { return await fetch(url, { ...init, signal: exchangeTimeoutSignal(), redirect: "error" }); }
+  catch (error) { logMetaDiagnostics({ stage, detail: "transport_error", ...diagnosticFromError(error) }); }
+  // Irreversible POSTs are NEVER re-sent automatically after a transport failure.
+  if ((init.method ?? "GET") !== "GET") return undefined;
+  try {
+    const recovered = await fetch(url, { method: init.method ?? "GET", headers: init.headers, body: init.body });
+    if (recovered) logMetaDiagnostics({ stage: `${stage}_minimal`, detail: "minimal_fetch_recovered", httpStatus: recovered.status });
+    return recovered;
+  }
+  catch (error) {
+    logMetaDiagnostics({ stage: `${stage}_minimal`, detail: "minimal_transport_error", ...diagnosticFromError(error) });
+    return undefined;
+  }
+}
 export async function exchangeMetaCodeForToken(input: { code: string; clientId: string; clientSecret: string; redirectUri: string }): Promise<MetaExchange> {
-  // Minimal init (method-only) is the last-resort transport: proves whether any
-  // fetch init option (signal/redirect) is rejected by the runtime.
-  const send = async (stage: string, url: string, init: RequestInit): Promise<Response | undefined> => {
-    try { return await fetch(url, init); }
-    catch (error) {
-      const shape = diagnosticFromError(error);
-      const minimal = !(init.signal || init.redirect);
-      logMetaDiagnostics({ stage, detail: minimal ? "minimal_transport_error" : "transport_error", ...shape });
-      return undefined;
-    }
-  };
   const exchange = async (params: Record<string, string>, stage: string) => {
     const url = `${META_GRAPH_BASE}/oauth/access_token?${new URLSearchParams(params)}`;
-    const fullInit: RequestInit = { method: "GET", signal: exchangeTimeoutSignal(), redirect: "error" };
-    let response = await send(stage, url, fullInit);
-    if (!response) {
-      response = await send(stage + "_minimal", url, { method: "GET" });
-      if (response) logMetaDiagnostics({ stage: stage + "_minimal", detail: "minimal_fetch_recovered", httpStatus: response.status });
-    }
+    const response = await metaFetch(stage, url, { method: "GET" });
     if (!response) throw new TypeError("outgoing fetch unavailable");
     let data: { access_token?: string; expires_in?: number; error?: { code?: number } } = {};
     try { data = await response.json() as typeof data; } catch { logMetaDiagnostics({ stage, detail: "non_json_response", httpStatus: response.status }); }
@@ -244,15 +246,7 @@ export async function exchangeMetaCodeForToken(input: { code: string; clientId: 
  * back to fb_exchange_token, which fails harmlessly if the token is a SUAT.
  */
 async function probeBusinessIntegrationToken(accessToken: string): Promise<boolean | undefined> {
-  let response: Response | undefined;
-  try {
-    response = await fetch(`${META_GRAPH_BASE}/me?fields=client_business_id`, {
-      headers: { authorization: `Bearer ${accessToken}` }, signal: exchangeTimeoutSignal(), redirect: "error",
-    });
-  } catch (error) {
-    logMetaDiagnostics({ stage: "token_type_probe", detail: "transport_error", ...diagnosticFromError(error) });
-    return undefined;
-  }
+  const response = await metaFetch("token_type_probe", `${META_GRAPH_BASE}/me?fields=client_business_id`, { headers: { authorization: `Bearer ${accessToken}` } });
   if (!response) return undefined;
   let data: { client_business_id?: unknown; error?: { code?: number } } = {};
   try { data = await response.json() as typeof data; } catch { logMetaDiagnostics({ stage: "token_type_probe", detail: "non_json_response", httpStatus: response.status }); return undefined; }
@@ -262,7 +256,7 @@ async function probeBusinessIntegrationToken(accessToken: string): Promise<boole
   return undefined;
 }
 export async function fetchMetaPermissions(accessToken: string): Promise<string[]> {
-  const data = await graph("me/permissions", accessToken);
+  const data = await graph("me/permissions", accessToken, undefined, false, "permissions_probe");
   return (data.data ?? []).filter((p: any) => p.status === "granted").map((p: any) => p.permission);
 }
 export interface MetaPage { id: string; name: string; access_token: string; tasks?: string[]; instagram_business_account?: { id: string; account_type?: string } }
@@ -272,7 +266,7 @@ export async function fetchMetaAccounts({ accessToken }: { accessToken: string }
     let after = "";
     for (let i = 0; i < 20; i++) {
       const params = new URLSearchParams({ fields: "id,name,access_token,tasks,instagram_business_account{id,account_type}", limit: "100", ...(after ? { after } : {}) });
-      const data = await graph(`me/accounts?${params}`, accessToken);
+      const data = await graph(`me/accounts?${params}`, accessToken, undefined, false, "accounts");
       pages.push(...(data.data ?? []));
       if (!data.paging?.next) return { ok: true as const, pages };
       after = data.paging?.cursors?.after;
@@ -281,16 +275,29 @@ export async function fetchMetaAccounts({ accessToken }: { accessToken: string }
     throw new Error("demasiadas páginas");
   } catch { return { ok: false as const, error: "No se pudieron consultar todas las páginas autorizadas." }; }
 }
-export async function validateMetaToken({ accessToken, appId, appSecret }: { accessToken: string; appId?: string; appSecret?: string }) {
+export async function validateMetaToken({ accessToken, appId, appSecret }: { accessToken: string; appId?: string; appSecret?: string }): Promise<MetaTokenValidation> {
   if (!appId || !appSecret) return { ok: false as const, error: "App de Meta no configurada" };
+  let result: any;
   try {
-    const result = await graph(`debug_token?${new URLSearchParams({ input_token: accessToken })}`, `${appId}|${appSecret}`);
-    const d = result.data;
-    const now = Date.now();
-    return { ok: true as const, valid: d?.is_valid === true && d?.app_id === appId && (!d.expires_at || d.expires_at * 1000 > now) && (!d.data_access_expires_at || d.data_access_expires_at * 1000 > now),
-      expiresAt: d?.expires_at ? d.expires_at * 1000 : undefined, dataAccessExpiresAt: d?.data_access_expires_at ? d.data_access_expires_at * 1000 : undefined,
-      scopes: Array.isArray(d?.scopes) ? d.scopes.filter((s: unknown): s is string => typeof s === "string") : undefined };
-  } catch { return { ok: false as const, error: "No se pudo validar el token de Meta" }; }
+    result = await graph(`debug_token?${new URLSearchParams({ input_token: accessToken })}`, `${appId}|${appSecret}`, undefined, false, "debug_token");
+  } catch {
+    logMetaDiagnostics({ stage: "debug_token", detail: "request_failed_not_zero" });
+    return { ok: false as const, error: "No se pudo validar el token de Meta" };
+  }
+  const d = result?.data;
+  // Safe parser: never equate a failed/incomplete response with "zero permissions".
+  const scopes = Array.isArray(d?.scopes) ? d.scopes.filter((s: unknown): s is string => typeof s === "string" && s.length > 0) : undefined;
+  const granular = Array.isArray(d?.granular_scopes) ? d.granular_scopes.filter((g: unknown): g is { scope: string } => typeof (g as any)?.scope === "string" && !!(g as any).scope).map((g: { scope: string }) => g.scope) : undefined;
+  const all = [...new Set([...(scopes ?? []), ...(granular ?? [])])];
+  const now = Date.now();
+  const valid = d?.is_valid === true && d?.app_id === appId && (!d.expires_at || d.expires_at * 1000 > now) && (!d.data_access_expires_at || d.data_access_expires_at * 1000 > now);
+  if (!d) logMetaDiagnostics({ stage: "debug_token", detail: "incomplete_response_no_data" });
+  else logMetaDiagnostics({ stage: "debug_token", detail: `valid:${valid ? 1 : 0}|app_match:${d.app_id === appId ? 1 : 0}|scopes_field:${scopes === undefined ? "absent" : scopes.length}|granular_field:${granular === undefined ? "absent" : granular.length}|total:${all.length}` });
+  return { ok: true as const, valid, scopes: all.length ? all : undefined,
+    expiresAt: d?.expires_at ? d.expires_at * 1000 : undefined, dataAccessExpiresAt: d?.data_access_expires_at ? d.data_access_expires_at * 1000 : undefined };
+}
+export interface MetaTokenValidation {
+  ok: boolean; valid?: boolean; scopes?: string[]; expiresAt?: number; dataAccessExpiresAt?: number; error?: string;
 }
 
 /** Each checkpoint is durably stored BEFORE the irreversible publish request. */
