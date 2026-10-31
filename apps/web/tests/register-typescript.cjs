@@ -21,7 +21,10 @@ require.extensions[".ts"] = (module, filename) => {
       target: ts.ScriptTarget.ES2022,
       module: ts.ModuleKind.CommonJS,
       esModuleInterop: true,
+      jsx: ts.JsxEmit.React,
     },
   });
   module._compile(result.outputText, filename);
 };
+
+require.extensions[".tsx"] = require.extensions[".ts"];

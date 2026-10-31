@@ -2596,21 +2596,19 @@ export default function OfficePage() {
         />
       )}
 
-      {officeStateRef.current && (
-        <SettingsModal
-          isOpen={showSettings}
-          onClose={() => setShowSettings(false)}
-          layout={officeStateRef.current.layout}
-          onImportLayout={handleImportLayout}
-          onImportRoomZip={handleImportRoomZip}
-          soundEnabled={soundEnabled}
-          onSoundEnabledChange={setSoundEnabled}
-          consoleCols={consoleCols}
-          consoleRows={consoleRows}
-          onConsoleColsChange={(v) => { setConsoleCols(v); localStorage.setItem('office-console-cols', JSON.stringify(v)); }}
-          onConsoleRowsChange={(v) => { setConsoleRows(v); localStorage.setItem('office-console-rows', JSON.stringify(v)); }}
-        />
-      )}
+      <SettingsModal
+        isOpen={showSettings}
+        onClose={() => setShowSettings(false)}
+        layout={officeStateRef.current?.layout ?? { version: 1, cols: 3, rows: 1, tiles: [], furniture: [] }}
+        onImportLayout={handleImportLayout}
+        onImportRoomZip={handleImportRoomZip}
+        soundEnabled={soundEnabled}
+        onSoundEnabledChange={setSoundEnabled}
+        consoleCols={consoleCols}
+        consoleRows={consoleRows}
+        onConsoleColsChange={(v) => { setConsoleCols(v); localStorage.setItem('office-console-cols', JSON.stringify(v)); }}
+        onConsoleRowsChange={(v) => { setConsoleRows(v); localStorage.setItem('office-console-rows', JSON.stringify(v)); }}
+      />
 
       <OfficeSwitcher
         isOpen={showOfficeSwitcher}
