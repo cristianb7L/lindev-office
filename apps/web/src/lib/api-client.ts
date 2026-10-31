@@ -97,7 +97,7 @@ let csrfTokenCache: string | null = null;
 let csrfCacheTime = 0;
 const CSRF_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
 
-async function ensureCsrfToken(): Promise<string> {
+export async function ensureCsrfToken(): Promise<string> {
   const now = Date.now();
   if (csrfTokenCache && now - csrfCacheTime < CSRF_CACHE_TTL_MS) {
     return csrfTokenCache;

@@ -2,7 +2,7 @@
   "name": "lindev-office-worker",
   "version": "0.1.0",
   "private": true,
-  "description": "Worker privado de LinDev Office: API + assets estáticos de apps/web + Cron de AutoPublish. USD 0, sin suscripciones activadas.",
+  "description": "Worker privado de LinDev Office: API + assets est\u00e1ticos de apps/web + Cron de AutoPublish. USD 0, sin suscripciones activadas.",
   "scripts": {
     "dev": "wrangler dev",
     "dev:assets": "pnpm --dir ../web build && wrangler dev",
@@ -10,13 +10,15 @@
     "db:ai:local": "wrangler d1 migrations apply lindev-office-d1-local --local -c wrangler.d1local.jsonc",
     "typecheck": "tsc --noEmit",
     "test:auth": "node --require ../web/tests/register-typescript.cjs --test tests/auth.test.ts",
-    "test": "node --require ../web/tests/register-typescript.cjs --test tests/auth.test.ts tests/oauth.test.ts tests/github-auth.test.ts tests/csrf.test.ts tests/frontend.test.ts tests/d1.test.ts tests/d1-regression.test.ts tests/integration-d1-local.test.ts tests/ai.test.ts tests/campaign-cloud-regression.test.ts",
+    "test": "node --require ../web/tests/register-typescript.cjs --test tests/auth.test.ts tests/oauth.test.ts tests/github-auth.test.ts tests/csrf.test.ts tests/frontend.test.ts tests/d1.test.ts tests/d1-regression.test.ts tests/integration-d1-local.test.ts tests/ai.test.ts tests/campaign-cloud-regression.test.ts tests/autopublish-store.test.ts tests/autopublish-cron.test.ts tests/autopublish-api.test.ts",
     "test:ai": "node --require ../web/tests/register-typescript.cjs --test tests/ai.test.ts",
     "test:ai:workerd": "WRANGLER_SEND_METRICS=false node --require ../web/tests/register-typescript.cjs --test tests/ai-workerd.test.ts",
     "test:integration": "node --require ../web/tests/register-typescript.cjs --test tests/integration-d1-local.test.ts",
     "test:d1:workerd": "WRANGLER_SEND_METRICS=false LINDEV_TEST_D1=workerd node --require ../web/tests/register-typescript.cjs --test tests/d1-regression.test.ts tests/worker-local.test.ts",
     "deploy": "wrangler deploy",
-    "deploy:canary": "wrangler deploy -c wrangler.canary.jsonc"
+    "deploy:canary": "wrangler deploy -c wrangler.canary.jsonc",
+    "test:autopublish": "node --require ../web/tests/register-typescript.cjs --test tests/autopublish-store.test.ts tests/autopublish-cron.test.ts tests/autopublish-api.test.ts",
+    "test:autopublish:workerd": "WRANGLER_SEND_METRICS=false node --require ../web/tests/register-typescript.cjs --test tests/autopublish-workerd.test.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261029.1",

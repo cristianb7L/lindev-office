@@ -48,5 +48,10 @@
     "OWNER_GITHUB_ID": "262129558"
   },
 
+  // Disabled locally and remotely. See ../../AUTOPUBLISH.md before activation.
+  // Jobs are due at 17:00 UTC (12:00 Bogotá); a minute tick drains the bounded
+  // queue and honors retry backoff without spending on Queues or external APIs.
+  "triggers": { "crons": [] },
+
   // Desplegar exclusivamente este canario, después de aprobar el cambio.
 }

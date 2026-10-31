@@ -13,6 +13,7 @@ import {
   Terminal,
   Settings,
   HelpCircle,
+  Share2,
 } from "lucide-react";
 
 function InstagramIcon({ className = "w-4 h-4" }: { className?: string }) {
@@ -32,7 +33,9 @@ export type DepartmentKey =
   | "social"
   | "sales"
   | "projects"
-  | "analytics";
+  | "analytics"
+  | "ai"
+  | "autopublish";
 
 interface LinDevShellProps {
   currentDepartment: DepartmentKey;
@@ -67,6 +70,8 @@ export default function LinDevShell({
     { id: "sales", label: "Sales Center", icon: TrendingUp, accentColor: "#10B981" },
     { id: "projects", label: "Projects", icon: FolderGit2, accentColor: "#3B82F6" },
     { id: "analytics", label: "Analytics", icon: BarChart3, accentColor: "#F59E0B" },
+    { id: "ai", label: "LinDev AI", icon: Bot, accentColor: "#00C2FF" },
+    { id: "autopublish", label: "AutoPublish", icon: Share2, accentColor: "#EC4899" },
   ];
 
   return (
@@ -84,7 +89,7 @@ export default function LinDevShell({
           <LinDevLogo size="sm" showWordmark={true} badge="OFFICE" />
 
           {/* Department Navigation Tabs (Desktop) */}
-          <nav className="hidden lg:flex items-center gap-1">
+          <nav className="hidden 2xl:flex items-center gap-1">
             {departments.map((dept) => {
               const Icon = dept.icon;
               const isActive = currentDepartment === dept.id;
@@ -116,7 +121,7 @@ export default function LinDevShell({
         {/* Right: Runtime Status & Quick Actions */}
         <div className="flex items-center gap-3">
           {/* Mobile Department Selector */}
-          <div className="lg:hidden">
+          <div className="2xl:hidden">
             <select
               value={currentDepartment}
               onChange={(e) => onDepartmentChange(e.target.value as DepartmentKey)}

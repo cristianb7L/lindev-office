@@ -45,6 +45,9 @@ npx bit-office
 
 ## Run from Source
 
+Para el chat autenticado con DeepSeek de LinDev Office, consulta
+[configuración, inicio local y verificación de LinDev AI](LINDEV-AI.md).
+
 ### Prerequisites
 
 - **Node.js** 18+
@@ -152,3 +155,10 @@ Pixel office art inspired by [pixel-agents](https://github.com/pablodelucca/pixe
 **If Open Office helps your workflow, consider giving it a star!**
 
 </div>
+
+## AutoPublish
+
+Instagram/Facebook desde la cola persistida en D1, con JPEG de Creative Engine,
+fecha 12:00 Bogotá y envío deshabilitado por defecto. Implementación y pruebas
+locales; conexión/permisos de Meta y validación real pendientes. Ver
+[AUTOPUBLISH.md](AUTOPUBLISH.md) para formatos, límites, pruebas y conexión.

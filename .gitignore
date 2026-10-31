@@ -18,6 +18,8 @@ apps/web/public/sw.js
 apps/web/tsconfig.tsbuildinfo
 docs
 .env
+.env.local
+.env.*.local
 settings.local.json
 apps/desktop/src-tauri/target
 apps/desktop/src-tauri/sidecar

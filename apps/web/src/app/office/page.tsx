@@ -68,6 +68,7 @@ const SalesCenterView = dynamic(() => import("@/components/departments/SalesCent
 const ProjectsView = dynamic(() => import("@/components/departments/ProjectsView"), { ssr: false });
 const AnalyticsView = dynamic(() => import("@/components/departments/AnalyticsView"), { ssr: false });
 const LinDevAiView = dynamic(() => import("@/components/departments/LinDevAiView"), { ssr: false });
+const AutoPublishView = dynamic(() => import("@/components/departments/marketing/AutoPublishView"), { ssr: false });
 
 /** Sentinel that triggers loadMore when scrolled into view */
 function LoadMoreSentinel({ onLoadMore }: { onLoadMore: () => void }) {
@@ -251,9 +252,10 @@ export default function OfficePage() {
   const [currentDepartment, setCurrentDepartment] = useState<DepartmentKey>("dashboard");
   useEffect(() => {
     const savedDept = localStorage.getItem("lindev-active-department") as DepartmentKey | null;
-    if (savedDept && ["dashboard", "office", "marketing", "social", "sales", "projects", "analytics", "ai"].includes(savedDept)) {
+    if (savedDept && ["dashboard", "office", "marketing", "social", "sales", "projects", "analytics", "ai", "autopublish"].includes(savedDept)) {
       setCurrentDepartment(savedDept);
     }
+    if (new URL(window.location.href).searchParams.has("meta_ticket")) setCurrentDepartment("autopublish");
   }, []);
   const handleDepartmentChange = useCallback((dept: DepartmentKey) => {
     setCurrentDepartment(dept);
@@ -1294,6 +1296,9 @@ export default function OfficePage() {
       break;
     case "analytics":
       departmentContent = <AnalyticsView />;
+      break;
+    case "autopublish":
+      departmentContent = <AutoPublishView />;
       break;
     default:
       departmentContent = null;

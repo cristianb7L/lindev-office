@@ -11,6 +11,11 @@ const withPWA = withPWAInit({
   workboxOptions: {
     runtimeCaching: [
       {
+        // Private chat/history and auth must never enter the PWA runtime cache.
+        urlPattern: ({ url }: { url: URL }) => url.pathname.startsWith("/api/"),
+        handler: "NetworkOnly",
+      },
+      {
         // Preview proxy paths — never cache, always hit the gateway proxy
         urlPattern: ({ url }: { url: URL }) =>
           /^\/(preview-static|preview-app)(\/.*)?$/.test(url.pathname),

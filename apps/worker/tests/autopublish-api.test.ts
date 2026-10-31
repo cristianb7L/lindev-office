@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import worker from "../src/index";
+import { issueSession } from "../src/session";
+import { fixture, jpeg, mockGraph, NOW } from "./autopublish-helpers";
+import * as jobs from "../src/db/autopublish-store";
+import { encryptToken, decryptToken, requiredScopes, publishToMeta } from "../src/meta/connector";
+import { mediaUrls, saveMedia, jpegDimensions } from "../src/autopublish/media";
+import { LocalD1Database } from "./sqlite-local.cjs";
+import { safeApi } from "../src/http";
+import { handleAutopublishApi } from "../src/autopublish/routes";
+import { runAutoPublish } from "../src/autopublish/runner";
+import * as marketing from "../src/db/store";
+const origin = "https://office.test";
+async function api() {
+  const f = await fixture();
+  const env = { ...f.env, SESSION_SECRET: "synthetic-session-secret", AUTOPUBLISH_ENABLED: "false" };
+  const session = await issueSession({ secret: env.SESSION_SECRET, githubId: f.st.ownerId, login: "test", ttlSeconds: 3600 });
+  const cookie = `ldev_session=${session.token}`;
+  const context = { waitUntil() {}, passThroughOnException() {} } as ExecutionContext;
+  const csrfResponse = await worker.fetch(new Request(`${origin}/api/auth/csrf`, { headers: { cookie, origin } }), env, context);
+  const csrf = (await csrfResponse.json() as any).token;
+  const call = (path: string, body?: unknown, method = body === undefined ? "GET" : "POST", headers: Record<string, string> = {}) => worker.fetch(new Request(`${origin}${path.startsWith("/api/") ? path : `/api/v1/autopublish${path}`}`, {
+    method, headers: { cookie: `${cookie}; ldev_csrf=${csrf}`, origin, "x-lindev-csrf": csrf, "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
+  }), env, context);
+  return { ...f, env, call, context };
+}
+
+test("real Worker routes enforce session, CSRF and payload validation; media capability only exposes JPEG", async () => {
+  const { env, call, st, media, context } = await api();
+  assert.equal((await worker.fetch(new Request(`${origin}/api/v1/autopublish/jobs`), env, context)).status, 401);
+  assert.equal((await call("/jobs", {}, "POST", { "x-lindev-csrf": "wrong" })).status, 403);
+  assert.equal((await call("/jobs", null)).status, 400);
+  assert.equal((await call("/schedule", { monday: "post" })).status, 400);
+  assert.equal((await call("/connections", { platform: "unknown" })).status, 400);
+  assert.equal((await call("/publish-now", { jobId: "job" })).status, 409);
+  const listed = await (await call("/connections")).text();
+  assert.ok(!listed.includes("synthetic-page-token")); assert.ok(!listed.includes("tokenEncrypted"));
+  const urls = await mediaUrls(st, [media.id], env, false);
+  const publicFile = await worker.fetch(new Request(urls[0]), env, context);
+  assert.equal(publicFile.status, 200); assert.equal(publicFile.headers.get("content-type"), "image/jpeg");
+  assert.deepEqual(Buffer.from(await publicFile.arrayBuffer()), jpeg);
+  assert.equal((await worker.fetch(new Request(urls[0].split("?")[0]), env, context)).status, 404);
+  assert.equal((await worker.fetch(new Request(urls[0], { method: "POST" }), env, context)).status, 404);
+  assert.equal((await call("/media", { base64: Buffer.from("<svg>not a jpeg</svg>").toString("base64") })).status, 400);
+  assert.deepEqual(jpegDimensions(jpeg), { width: 1080, height: 1350 });
+  assert.throws(() => jpegDimensions(jpeg.subarray(0, -2)));
+  assert.equal((await saveMedia(st, jpeg.toString("base64"))).id, media.id);
+  await assert.rejects(mediaUrls({ ...st, ownerId: "other" }, [media.id], env, false));
+});
+
+test("job API persists full payload, collision-resistant identity and cancellation audit", async () => {
+  const { env, call, st, media } = await api();
+  const date = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+  const schedule = Object.fromEntries(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].map(d => [d, ["post", "carousel"]]));
+  await call("/schedule", schedule);
+  const body = { platform: "facebook", contentType: "post", scheduledDate: date, caption: "Texto preservado " + "á".repeat(90), connectionId: "facebook_page", mediaIds: [media.id] };
+  const res = await call("/jobs", body); assert.equal(res.status, 201, await res.clone().text());
+  const id = (await res.json() as any).id;
+  const job = (await jobs.getAutoPublishJob(st, id))!.record;
+  assert.equal(job.caption, body.caption); assert.deepEqual(job.mediaIds, [media.id]); assert.equal(job.scheduledAt, `${date}T17:00:00.000Z`);
+  const duplicates = await Promise.all([call("/jobs", body), call("/jobs", body)]); assert.ok(duplicates.every(r => r.status === 409));
+  assert.equal((await call("/jobs", { ...body, caption: body.caption + "texto distinto" })).status, 201);
+  assert.equal((await call("/jobs", { ...body, contentType: "reel" })).status, 400);
+  assert.equal((await call(`/jobs/${id}`, undefined, "DELETE")).status, 200);
+  assert.equal((await jobs.getAutoPublishJob(st, id))!.record.status, "cancelled");
+  assert.equal((await jobs.jobEvents(st, id))[0].status, "cancelled");
+  assert.equal((await jobs.listAutoPublishJobs({ ...st, ownerId: "other" })).length, 0);
+});
+
+test("OAuth state is owner-bound, one-use, expiry checked; page selection encrypts tokens", async () => {
+  const { call, env, st } = await api();
+  const start = await call("/connections", { platform: "instagram", clientId: "attacker", redirectUri: "https://attacker.test" });
+  assert.equal(start.status, 200);
+  const { state, authorizeUrl } = await start.json() as any;
+  assert.equal(new URL(authorizeUrl).searchParams.get("client_id"), "123");
+  assert.equal(new URL(authorizeUrl).searchParams.get("redirect_uri"), `${origin}/api/v1/autopublish/connections/callback`);
+  const original = globalThis.fetch; let exchanges = 0;
+  globalThis.fetch = async input => {
+    const url = new URL(String(input)); assert.equal(url.hostname, "graph.facebook.com");
+    if (url.pathname.endsWith("/oauth/access_token")) { exchanges++; return Response.json({ access_token: "synthetic-user-token", expires_in: 3600 }); }
+    if (url.pathname.endsWith("/me/permissions")) return Response.json({ data: requiredScopes("instagram").map(permission => ({ permission, status: "granted" })) });
+    if (url.pathname.endsWith("/me/accounts")) return Response.json({ data: [{ id: "authorized", name: "Test Page", access_token: "sensitive-page-token", tasks: ["CREATE_CONTENT"], instagram_business_account: { id: "ig", account_type: "BUSINESS" } }] });
+    throw new Error("Unexpected network");
+  };
+  try {
+    const foreign = new Request(`${origin}/api/v1/autopublish/connections/callback?state=${state}&code=synthetic`);
+    const other = await safeApi(() => handleAutopublishApi(foreign, new URL(foreign.url), { id: "other", login: "other" }, env));
+    assert.equal(other.status, 400); assert.equal(exchanges, 0);
+    const callback = await call(`/connections/callback?state=${state}&code=synthetic`);
+    assert.equal(callback.status, 303); assert.equal(exchanges, 2);
+    const ticket = new URL(callback.headers.get("location")!, origin).searchParams.get("meta_ticket");
+    const pending = await call(`/connections/pending?ticket=${ticket}`); assert.equal(pending.status, 200);
+    const text = await pending.text(); assert.ok(text.includes("Test Page")); assert.ok(!text.includes("sensitive-page-token"));
+    assert.equal((await call("/connections/complete", { ticket, pageId: "unauthorized" })).status, 400);
+    assert.equal((await call("/connections/complete", { ticket, pageId: "authorized" })).status, 200);
+    assert.equal((await call("/connections/complete", { ticket, pageId: "authorized" })).status, 400);
+    const connection = (await jobs.getMetaConnection(st, "instagram_authorized", "instagram"))!.record;
+    assert.equal(await decryptToken(env.META_ENCRYPTION_SECRET!, connection.tokenEncrypted), "sensitive-page-token");
+    assert.ok(!connection.tokenEncrypted.includes("sensitive-page-token"));
+    assert.equal((await call(`/connections/callback?state=${state}&code=synthetic`)).status, 400); assert.equal(exchanges, 2);
+    const expired = await (await call("/connections", { platform: "facebook" })).json() as any;
+    await st.db.prepare("UPDATE auto_publish_oauth SET expires_at = 0 WHERE state = ?").bind(expired.state).run();
+    assert.equal((await call(`/connections/callback?state=${expired.state}&code=synthetic`)).status, 400);
+  } finally { globalThis.fetch = original; }
+});
+
+test("Marketing references must remain approved and unchanged at delivery", async () => {
+  const { st, env } = await fixture(); const mock = mockGraph();
+  const record = (await jobs.getAutoPublishJob(st, "job"))!.record;
+  await jobs.transitionJob(st, { ...record, contentId: "missing", designId: "missing", contentUpdatedAt: NOW }, "pending");
+  try { await runAutoPublish(env, NOW); assert.equal(mock.calls.length, 0); assert.equal((await jobs.getAutoPublishJob(st, "job"))!.record.status, "failed"); }
+  finally { mock.restore(); }
+});
+
+test("Instagram carousel uses is_carousel_item and parent CAROUSEL; FB uses attached photos, no link", async () => {
+  const mock = mockGraph(); const checkpoints: unknown[] = [];
+  try {
+    const result = await publishToMeta({ config: { platform: "instagram", accessToken: "fixture", instagramAccountId: "ig" }, contentType: "carousel", caption: "Prueba", mediaUrls: ["https://office.test/1.jpg", "https://office.test/2.jpg"], checkpoint: async p => { checkpoints.push(structuredClone(p)); } });
+    assert.equal(result.ok, true);
+    const children = mock.calls.filter(c => c.body?.is_carousel_item);
+    assert.equal(children.length, 2); assert.ok(children.every(c => c.body.media_type !== "CAROUSEL_ITEM"));
+    const parent = mock.calls.find(c => c.body?.media_type === "CAROUSEL"); assert.deepEqual(parent?.body.children, ["container-1", "container-2"]);
+    assert.ok(checkpoints.some((c: any) => c.publishStarted));
+  } finally { mock.restore(); }
+});
+test("unsupported reels / Facebook stories cannot silently become feed posts; IG stories require Business", async () => {
+  const mock = mockGraph();
+  try {
+    for (const [platform, contentType] of [["instagram", "reel"], ["facebook", "historia"]] as const) {
+      const result = await publishToMeta({ config: { platform, accessToken: "fixture", pageId: "page", instagramAccountId: "ig" }, contentType, caption: "test", mediaUrls: ["https://office.test/fake.mp4"] });
+      assert.equal(result.ok, false); assert.equal(result.needsRetry, false);
+    }
+    const result = await publishToMeta({ config: { platform: "instagram", accessToken: "fixture", instagramAccountId: "ig", accountType: "MEDIA_CREATOR" }, contentType: "historia", caption: "test", mediaUrls: ["https://office.test/story.jpg"] });
+    assert.equal(result.ok, false); assert.equal(mock.calls.length, 0);
+  } finally { mock.restore(); }
+});
+
+test("approved Marketing + Creative Engine content is snapshotted, and later edits block delivery", async () => {
+  const { call, st, env, media } = await api();
+  const { creativeDirector } = require("../../web/src/lib/creative-engine/director");
+  const { createStarterContent, INITIAL_FAMILIES } = require("../../web/src/lib/creative-engine/renderers");
+  const proposal = creativeDirector.generateProposals({ format: "post", topic: "Prueba", objective: "brand_authority", audience: "founders_ceos", manualFamilyId: INITIAL_FAMILIES.post, existingContent: createStarterContent("post") })[0];
+  const date = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+  const design = { id: "design-approved", title: "Diseño", format: "post", visualFamilyId: proposal.family.id, artDirection: proposal.artDirection, content: proposal.content, status: "Aprobado", createdAt: NOW, updatedAt: NOW };
+  await marketing.createDesign(st, design);
+  const content = { id: "content-approved", designId: design.id, title: "Contenido", format: "post", status: "Aprobado", scheduledDate: date, caption: "Texto aprobado", createdAt: NOW, updatedAt: NOW };
+  await marketing.createContent(st, content);
+  await call("/schedule", Object.fromEntries(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].map(d => [d, ["post"]])));
+  const input = { connectionId: "facebook_page", platform: "facebook", contentType: "post", contentId: content.id, designId: design.id, contentUpdatedAt: NOW, designUpdatedAt: NOW, mediaIds: [media.id], caption: content.caption, scheduledDate: date };
+  assert.equal((await call("/jobs", { ...input, caption: "No aprobado" })).status, 400);
+  const response = await call("/jobs", input); assert.equal(response.status, 201, await response.clone().text());
+  const id = (await response.json() as any).id;
+  await marketing.updateDesign({ ...st, now: () => NOW + 1000 }, design.id, { ...design, status: "Borrador" });
+  const mock = mockGraph();
+  try {
+    await runAutoPublish({ ...env, AUTOPUBLISH_ENABLED: "true" }, Date.parse(`${date}T17:00:00Z`), id);
+    assert.equal((await jobs.getAutoPublishJob(st, id))!.record.status, "failed"); assert.equal(mock.calls.length, 0);
+    assert.equal((await marketing.getContent(st, content.id)).record.caption, content.caption);
+    assert.equal((await marketing.getDesign(st, design.id)).record.status, "Borrador");
+  } finally { mock.restore(); }
+});
+
+test("uncertain outcomes need explicit human reconciliation and remain in audit log", async () => {
+  const { call, st } = await api();
+  const job = (await jobs.getAutoPublishJob(st, "job"))!.record;
+  await jobs.transitionJob(st, { ...job, status: "needs_review", progress: { publishStarted: true } }, "pending");
+  assert.equal((await call("/jobs/job/retry", {})).status, 400);
+  assert.equal((await call("/jobs/job/resolve", { outcome: "not_published" })).status, 400);
+  assert.equal((await call("/jobs/job/resolve", { outcome: "published", checkedInMeta: true, metaPostId: "123_456" })).status, 200);
+  assert.equal((await jobs.getAutoPublishJob(st, "job"))!.record.metaPostId, "123_456");
+  assert.equal((await call("/jobs/job/resolve", { outcome: "not_published", checkedInMeta: true })).status, 400);
+  assert.equal((await jobs.jobEvents(st, "job"))[0].status, "published");
+});

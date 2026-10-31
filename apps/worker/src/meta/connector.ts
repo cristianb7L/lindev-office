@@ -1,0 +1,275 @@
+/** Official Facebook Login / Graph API connector. No credentials in browser responses/logs. */
+import type { Platform, ContentType } from "../autopublish/types";
+import { supportedFormat } from "../autopublish/types";
+export const META_API_VERSION = "v25.0";
+const META_GRAPH_BASE = `https://graph.facebook.com/${META_API_VERSION}`;
+const META_OAUTH_BASE = `https://www.facebook.com/${META_API_VERSION}/dialog/oauth`;
+export interface MetaConnectionView {
+  id: string; platform: Platform; pageId?: string; instagramAccountId?: string;
+  scopes: string[]; connected: boolean; expiresAt?: number; tokenExpiresSoon: boolean;
+  createdAt: number; updatedAt: number; accountType?: string;
+}
+export interface MetaPublishConfig {
+  platform: Platform; accessToken: string; pageId?: string; instagramAccountId?: string; accountType?: string;
+}
+export interface PublishProgress { children?: string[]; containerId?: string; photoIds?: string[]; publishStarted?: boolean }
+export interface MetaPublishResult {
+  ok: boolean; platform: Platform; contentType: ContentType; metaPostId?: string;
+  error?: string; errorCode?: number; needsRetry: boolean; uncertain?: boolean; waiting?: boolean;
+}
+export const requiredScopes = (platform: Platform): string[] => platform === "instagram"
+  ? ["instagram_basic", "instagram_content_publish", "pages_show_list", "pages_read_engagement"]
+  : ["pages_show_list", "pages_read_engagement", "pages_manage_posts"];
+function base64UrlEncode(data: string | Uint8Array): string {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlDecode(input: string): Uint8Array {
+  let base64 = input.replace(/-/g, "+").replace(/_/g, "/");
+  while (base64.length % 4) base64 += "=";
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Cifra un token de Meta con una clave derivada del Worker Secret.
+ * Usa AES-GCM con Web Crypto (disponible en Workers, Node ≥18, navegador).
+ */
+async function encryptToken(secret: string, plaintext: string): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HKDF", hash: "SHA-256" },
+    false,
+    ["deriveKey"],
+  );
+  const key = await crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new TextEncoder().encode("lindev-meta-token-v1"),
+      info: new TextEncoder().encode("aes-gcm"),
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"],
+  );
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(plaintext);
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded);
+  const combined = new Uint8Array(iv.byteLength + ciphertext.byteLength);
+  combined.set(iv, 0);
+  combined.set(new Uint8Array(ciphertext), iv.byteLength);
+  return base64UrlEncode(combined);
+}
+
+async function decryptToken(secret: string, ciphertextB64: string): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HKDF", hash: "SHA-256" },
+    false,
+    ["deriveKey"],
+  );
+  const key = await crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new TextEncoder().encode("lindev-meta-token-v1"),
+      info: new TextEncoder().encode("aes-gcm"),
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["decrypt"],
+  );
+  const combined = base64UrlDecode(ciphertextB64);
+  const iv = combined.slice(0, 12);
+  const ciphertext = combined.slice(12);
+  const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
+  return new TextDecoder().decode(plaintext);
+}
+
+/**
+ * Construye la URL de autorización de Meta para el flujo de código.
+ * El Worker redirige al navegador del usuario a Meta; Meta vuelve al callback.
+ */
+export function buildMetaAuthorizeUrl({
+  clientId,
+  redirectUri,
+  state,
+  platform,
+}: {
+  clientId: string;
+  redirectUri: string;
+  state: string;
+  platform: "instagram" | "facebook";
+}): string {
+  const scopes =
+    platform === "instagram"
+      ? "instagram_basic,instagram_content_publish,pages_show_list,pages_read_engagement"
+      : "pages_read_engagement,pages_manage_posts,pages_show_list";
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    state,
+    scope: scopes,
+    response_type: "code",
+    auth_type: "rerequest",
+    display: "page",
+  });
+  return `${META_OAUTH_BASE}?${params.toString()}`;
+}
+
+
+export { encryptToken, decryptToken };
+
+class GraphFailure extends Error {
+  constructor(public code: number | undefined, public transient: boolean, public uncertain: boolean) {
+    super(`Meta rechazó la operación${code ? ` (código ${code})` : ""}. Revisar permisos, token y formato.`);
+  }
+}
+/** No raw Meta message is persisted: error messages can contain access tokens/URLs. */
+async function graph(path: string, token: string, body?: Record<string, unknown>, commit = false): Promise<any> {
+  let response: Response;
+  let data: any;
+  try {
+    response = await fetch(`${META_GRAPH_BASE}/${path}`, {
+      method: body ? "POST" : "GET",
+      headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20000), redirect: "error",
+    });
+    data = await response.json();
+  } catch { throw new GraphFailure(undefined, !commit, commit); }
+  if (!response.ok || data.error) {
+    const code = data.error?.code;
+    const transient = response.status === 429 || response.status >= 500 || data.error?.is_transient === true || [1, 2, 4, 17, 32, 613].includes(code);
+    // A 5xx/transport failure after submitting a publish may have committed remotely.
+    throw new GraphFailure(code, transient && !(commit && response.status >= 500), commit && response.status >= 500);
+  }
+  return data;
+}
+
+export async function exchangeMetaCodeForToken(input: { code: string; clientId: string; clientSecret: string; redirectUri: string }) {
+  const exchange = async (params: Record<string, string>) => {
+    const res = await fetch(`${META_GRAPH_BASE}/oauth/access_token?${new URLSearchParams(params)}`, {
+      signal: AbortSignal.timeout(20000), redirect: "error",
+    });
+    const data = await res.json() as { access_token?: string; expires_in?: number; error?: unknown };
+    if (!res.ok || data.error || !data.access_token) throw new Error("Meta rechazó el intercambio OAuth");
+    return data;
+  };
+  try {
+    const short = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, code: input.code, redirect_uri: input.redirectUri });
+    const long = await exchange({ client_id: input.clientId, client_secret: input.clientSecret, grant_type: "fb_exchange_token", fb_exchange_token: short.access_token! });
+    return { ok: true as const, accessToken: long.access_token!, expiresIn: long.expires_in ?? 3600 };
+  } catch { return { ok: false as const, error: "No se pudo completar OAuth de Meta; vuelve a autorizar." }; }
+}
+export async function fetchMetaPermissions(accessToken: string): Promise<string[]> {
+  const data = await graph("me/permissions", accessToken);
+  return (data.data ?? []).filter((p: any) => p.status === "granted").map((p: any) => p.permission);
+}
+export interface MetaPage { id: string; name: string; access_token: string; tasks?: string[]; instagram_business_account?: { id: string; account_type?: string } }
+export async function fetchMetaAccounts({ accessToken }: { accessToken: string }) {
+  try {
+    const pages: MetaPage[] = [];
+    let after = "";
+    for (let i = 0; i < 20; i++) {
+      const params = new URLSearchParams({ fields: "id,name,access_token,tasks,instagram_business_account{id,account_type}", limit: "100", ...(after ? { after } : {}) });
+      const data = await graph(`me/accounts?${params}`, accessToken);
+      pages.push(...(data.data ?? []));
+      if (!data.paging?.next) return { ok: true as const, pages };
+      after = data.paging?.cursors?.after;
+      if (!after) throw new Error("paginación inválida");
+    }
+    throw new Error("demasiadas páginas");
+  } catch { return { ok: false as const, error: "No se pudieron consultar todas las páginas autorizadas." }; }
+}
+export async function validateMetaToken({ accessToken, appId, appSecret }: { accessToken: string; appId?: string; appSecret?: string }) {
+  if (!appId || !appSecret) return { ok: false as const, error: "App de Meta no configurada" };
+  try {
+    const result = await graph(`debug_token?${new URLSearchParams({ input_token: accessToken })}`, `${appId}|${appSecret}`);
+    const d = result.data;
+    const now = Date.now();
+    return { ok: true as const, valid: d?.is_valid === true && d.app_id === appId && (!d.expires_at || d.expires_at * 1000 > now) && (!d.data_access_expires_at || d.data_access_expires_at * 1000 > now),
+      expiresAt: d?.expires_at ? d.expires_at * 1000 : undefined, dataAccessExpiresAt: d?.data_access_expires_at ? d.data_access_expires_at * 1000 : undefined };
+  } catch { return { ok: false as const, error: "No se pudo validar el token de Meta" }; }
+}
+
+/** Each checkpoint is durably stored BEFORE the irreversible publish request. */
+export async function publishToMeta({ config, contentType, caption, mediaUrls = [], progress = {}, checkpoint = async () => {} }: {
+  config: MetaPublishConfig; contentType: ContentType; caption: string; mediaUrls?: string[];
+  progress?: PublishProgress; checkpoint?: (progress: PublishProgress) => Promise<void>;
+}): Promise<MetaPublishResult> {
+  const base = { platform: config.platform, contentType };
+  if (!supportedFormat(config.platform, contentType)) return { ...base, ok: false, error: "Formato no disponible: Creative Engine no exporta MP4; historias de Facebook no implementadas.", needsRetry: false };
+  if ((contentType === "carousel" ? mediaUrls.length < 2 || mediaUrls.length > 10 : mediaUrls.length !== 1) || caption.length > 2200) return { ...base, ok: false, error: "Se requiere 1 JPEG o 2–10 JPEG para carrusel; texto máximo 2200 caracteres.", needsRetry: false };
+  if (mediaUrls.some(u => { try { const x = new URL(u); return x.protocol !== "https:" || !!x.username || !!x.password; } catch { return true; } })) return { ...base, ok: false, error: "Los archivos requieren URLs HTTPS públicas.", needsRetry: false };
+  if (progress.publishStarted) return { ...base, ok: false, error: "Resultado de publicación incierto: revisar Meta antes de reenviar.", needsRetry: false, uncertain: true };
+  let committing = false;
+  const save = async () => checkpoint({ ...progress });
+  const commit = async (path: string, body: Record<string, unknown>) => {
+    progress.publishStarted = true;
+    await save();
+    committing = true;
+    try { return await graph(path, config.accessToken, body, true); }
+    catch (e) {
+      if (e instanceof GraphFailure && !e.uncertain) { committing = false; progress.publishStarted = false; await save(); }
+      throw e;
+    }
+  };
+  const idOf = (data: any): string => {
+    if (typeof data.id !== "string" || !data.id) throw new GraphFailure(undefined, !committing, committing);
+    return data.id;
+  };
+  try {
+    if (config.platform === "facebook") {
+      if (!config.pageId) throw new Error("Falta página de Facebook");
+      progress.photoIds ??= [];
+      while (progress.photoIds.length < mediaUrls.length) {
+        const photo = await graph(`${config.pageId}/photos`, config.accessToken, { url: mediaUrls[progress.photoIds.length], published: false });
+        progress.photoIds.push(idOf(photo));
+      }
+      await save();
+      const post = await commit(`${config.pageId}/feed`, { message: caption, attached_media: progress.photoIds.map(id => ({ media_fbid: id })) });
+      return { ...base, ok: true, metaPostId: idOf(post), needsRetry: false };
+    }
+    if (!config.instagramAccountId) throw new Error("Falta cuenta profesional de Instagram");
+    if (contentType === "historia" && config.accountType !== "BUSINESS") throw new Error("Historias requieren cuenta Instagram Business");
+    const ready = async (id: string) => {
+      const status = await graph(`${id}?fields=status_code`, config.accessToken);
+      if (status.status_code === "FINISHED") return true;
+      if (status.status_code === "IN_PROGRESS") return false;
+      throw new Error("Contenedor de Instagram expirado, rechazado o en estado inesperado; revisar Meta.");
+    };
+    if (!progress.containerId) {
+      if (contentType === "carousel") {
+        progress.children ??= [];
+        while (progress.children.length < mediaUrls.length) {
+          const child = await graph(`${config.instagramAccountId}/media`, config.accessToken, { image_url: mediaUrls[progress.children.length], is_carousel_item: true });
+          progress.children.push(idOf(child));
+        }
+        await save();
+        for (const id of progress.children) if (!await ready(id)) return { ...base, ok: false, waiting: true, needsRetry: true };
+      }
+      const body = contentType === "carousel" ? { media_type: "CAROUSEL", children: progress.children, caption }
+        : contentType === "historia" ? { media_type: "STORIES", image_url: mediaUrls[0] } : { image_url: mediaUrls[0], caption };
+      const container = await graph(`${config.instagramAccountId}/media`, config.accessToken, body);
+      progress.containerId = idOf(container); await save();
+    }
+    if (!await ready(progress.containerId)) return { ...base, ok: false, waiting: true, needsRetry: true };
+    const post = await commit(`${config.instagramAccountId}/media_publish`, { creation_id: progress.containerId });
+    return { ...base, ok: true, metaPostId: idOf(post), needsRetry: false };
+  } catch (error) {
+    const graphError = error instanceof GraphFailure ? error : null;
+    return { ...base, ok: false, error: graphError?.message ?? (committing ? "Resultado incierto; revisar Meta." : "No se pudo preparar el contenido; revisar conexión y formato."), errorCode: graphError?.code,
+      needsRetry: !committing && !!graphError?.transient, uncertain: committing || graphError?.uncertain };
+  }
+}

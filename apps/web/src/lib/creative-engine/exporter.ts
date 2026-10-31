@@ -39,6 +39,7 @@ export async function renderCreativePng(
 async function rasterizeCreativeSvg(
   svg: string,
   dimensions: { width: number; height: number },
+  mime: "image/png" | "image/jpeg" = "image/png",
 ): Promise<Blob> {
   if (typeof document === "undefined" || typeof Image === "undefined" || typeof URL.createObjectURL !== "function") {
     throw new Error("La exportación PNG requiere un navegador con soporte para Canvas.");
@@ -71,9 +72,9 @@ async function rasterizeCreativeSvg(
 
     const png = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((blob) => {
-        if (blob && blob.type === "image/png") resolve(blob);
+        if (blob && blob.type === mime) resolve(blob);
         else reject(new Error("El navegador no pudo codificar el PNG."));
-      }, "image/png");
+      }, mime, 0.9);
     });
     return png;
   } finally {
@@ -142,4 +143,18 @@ export async function downloadCreativePng(
 export async function downloadCreativeZip(design: CreativeDesignRecord): Promise<void> {
   const blob = await buildCreativeZip(design);
   downloadBlob(blob, `lindev-${design.format}-${design.visualFamilyId.slice(0, 3)}.zip`);
+}
+
+/** JPEGs for Meta, using the existing editor renderer. Reels are not videos. */
+export async function renderPublishJpegs(design: CreativeDesignRecord): Promise<Blob[]> {
+  if (design.format === "reel") throw new Error("Creative Engine genera fotogramas de referencia, no MP4. Reel no disponible.");
+  const count = design.format === "carousel" ? design.content.slides?.length ?? 0 : 1;
+  if (design.format === "carousel" && (count < 2 || count > 10)) throw new Error("Carrusel requiere entre 2 y 10 diapositivas.");
+  const files: Blob[] = [];
+  for (let slide = 0; slide < count; slide++) {
+    const blob = await rasterizeCreativeSvg(renderCreativeSvg(design, { slide }), creativeDimensions(design), "image/jpeg");
+    if (blob.size > 900000) throw new Error("JPEG excede 900 KB; simplifica el diseño antes de programar.");
+    files.push(blob);
+  }
+  return files;
 }

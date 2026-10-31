@@ -1,0 +1,241 @@
+/** Authenticated owner routes; index.ts supplies session, CSRF and safeApi. */
+import { json, readJsonBody } from "../http";
+import { StoreError, type OwnerStore } from "../db/types";
+import * as store from "../db/autopublish-store";
+import * as marketing from "../db/store";
+import { buildMetaAuthorizeUrl, exchangeMetaCodeForToken, fetchMetaAccounts, fetchMetaPermissions, validateMetaToken, encryptToken, decryptToken, requiredScopes, type MetaPage } from "../meta/connector";
+import { DEFAULT_SCHEDULE, DAYS, bogotaNoon, supportedFormat, type AutoPublishEnv, type Platform, type ContentType, type WeeklySchedule } from "./types";
+import { saveMedia, mediaUrls, publicOrigin, sha256 } from "./media";
+import { runAutoPublish } from "./runner";
+
+const fail = (message: string): never => { throw new StoreError("validation", message); };
+const platformOf = (value: unknown): Platform => value === "instagram" || value === "facebook" ? value : fail("Plataforma inválida");
+const formatOf = (value: unknown): ContentType => ["post", "carousel", "reel", "historia"].includes(String(value)) ? value as ContentType : fail("Formato inválido");
+const stringOf = (value: unknown, name: string): string => typeof value === "string" && value.trim() ? value.trim() : fail(`${name} requerido`);
+async function bodyOf(request: Request): Promise<Record<string, unknown>> {
+  const body = await readJsonBody(request, 1_250_000);
+  if (!body || typeof body !== "object" || Array.isArray(body)) fail("Se requiere un objeto JSON");
+  return body as Record<string, unknown>;
+}
+function oauthConfig(env: AutoPublishEnv) {
+  if (!env.META_APP_ID || !env.META_APP_SECRET || !env.META_ENCRYPTION_SECRET) throw new StoreError("storage", "Configurar META_APP_ID, META_APP_SECRET y META_ENCRYPTION_SECRET en el Worker");
+  return { clientId: env.META_APP_ID, clientSecret: env.META_APP_SECRET, secret: env.META_ENCRYPTION_SECRET, redirectUri: `${publicOrigin(env)}/api/v1/autopublish/connections/callback` };
+}
+async function getSchedule(st: OwnerStore): Promise<WeeklySchedule> {
+  const saved = await marketing.metaGet(st, "autopublish_weekly_schedule");
+  if (!saved) return DEFAULT_SCHEDULE;
+  try { return validateSchedule(JSON.parse(saved)); } catch { return DEFAULT_SCHEDULE; }
+}
+function validateSchedule(input: Record<string, unknown>): WeeklySchedule {
+  if (Object.keys(input).some(k => !DAYS.includes(k as typeof DAYS[number]))) fail("Día de calendario inválido");
+  const schedule = { ...DEFAULT_SCHEDULE, ...input };
+  for (const day of DAYS) {
+    const formats = schedule[day];
+    if (!Array.isArray(formats) || formats.length > 4) fail(`Formatos inválidos en ${day}`);
+    schedule[day] = [...new Set(formats.map(f => formatOf(String(f) === "story" ? "historia" : f)))];
+  }
+  return schedule as WeeklySchedule;
+}
+
+export async function handleAutopublishApi(request: Request, url: URL, session: { id: string; login: string }, env: AutoPublishEnv): Promise<Response> {
+  if (!env.DB) return json(503, { ok: false, error: "base de datos no configurada" });
+  const st: OwnerStore = { db: env.DB, ownerId: session.id };
+  const [resource, id, action, extra] = url.pathname.split("/").filter(Boolean).slice(3);
+  if (extra) return json(404, { ok: false, error: "ruta no encontrada" });
+  if (resource === "status" && request.method === "GET") return json(200, { ok: true, enabled: env.AUTOPUBLISH_ENABLED === "true", timezone: "America/Bogota", time: "12:00", formats: { instagram: ["post", "carousel", "historia"], facebook: ["post", "carousel"] }, configured: !!(env.META_APP_ID && env.META_APP_SECRET && env.META_ENCRYPTION_SECRET && env.AUTOPUBLISH_PUBLIC_ORIGIN) });
+  if (resource === "media" && !id && request.method === "POST") {
+    const body = await bodyOf(request);
+    return json(201, { ok: true, media: await saveMedia(st, body.base64) });
+  }
+  if (resource === "connections") {
+    if (!id && request.method === "GET") return json(200, { ok: true, connections: await store.listMetaConnections(st) });
+    if ((!id || id === "authorize") && request.method === "POST") {
+      const body = await bodyOf(request);
+      const platform = platformOf(body.platform);
+      const cfg = oauthConfig(env);
+      const state = crypto.randomUUID();
+      // Bounded ephemeral state cleanup; never touches marketing or publication data.
+      await st.db.prepare("DELETE FROM auto_publish_oauth WHERE owner_id = ? AND expires_at < ?").bind(st.ownerId, Date.now()).run();
+      await st.db.prepare("INSERT INTO auto_publish_oauth(state, owner_id, data, expires_at) VALUES (?, ?, ?, ?)")
+        .bind(state, st.ownerId, JSON.stringify({ kind: "authorize", platform, redirectUri: cfg.redirectUri }), Date.now() + 600_000).run();
+      return json(200, { ok: true, authorizeUrl: buildMetaAuthorizeUrl({ clientId: cfg.clientId, redirectUri: cfg.redirectUri, state, platform }), state });
+    }
+    if (id === "callback" && request.method === "GET") {
+      const cfg = oauthConfig(env);
+      const state = url.searchParams.get("state") ?? "";
+      const flow = await st.db.prepare("DELETE FROM auto_publish_oauth WHERE state = ? AND owner_id = ? AND expires_at > ? RETURNING data").bind(state, st.ownerId, Date.now()).first<{ data: string }>();
+      if (!flow) fail("State OAuth inválido, vencido o ya utilizado");
+      const claims = JSON.parse(flow!.data);
+      if (claims.kind !== "authorize") fail("State OAuth incorrecto");
+      if (url.searchParams.has("error")) fail("Autorización de Meta cancelada");
+      const code = stringOf(url.searchParams.get("code"), "code");
+      const exchanged = await exchangeMetaCodeForToken({ code, clientId: cfg.clientId, clientSecret: cfg.clientSecret, redirectUri: claims.redirectUri });
+      if (!exchanged.ok) return json(400, { ok: false, error: exchanged.error });
+      const scopes = await fetchMetaPermissions(exchanged.accessToken);
+      if (!requiredScopes(claims.platform).every(s => scopes.includes(s))) fail("Meta no concedió todos los permisos requeridos");
+      const accounts = await fetchMetaAccounts({ accessToken: exchanged.accessToken });
+      if (!accounts.ok) return json(400, { ok: false, error: accounts.error });
+      const pages = accounts.pages.filter(p => p.access_token && (!p.tasks || p.tasks.some(t => ["CREATE_CONTENT", "MANAGE", "PROFILE_PLUS_FULL_CONTROL", "PROFILE_PLUS_CREATE_CONTENT"].includes(t))) && (claims.platform === "facebook" || p.instagram_business_account));
+      if (!pages.length) fail("No hay páginas con permisos de publicación y cuenta profesional vinculada");
+      const ticket = crypto.randomUUID();
+      const encrypted = await encryptToken(cfg.secret, JSON.stringify({ platform: claims.platform, pages, scopes, expiresAt: Date.now() + exchanged.expiresIn * 1000 }));
+      await st.db.prepare("INSERT INTO auto_publish_oauth(state, owner_id, data, expires_at) VALUES (?, ?, ?, ?)")
+        .bind(ticket, st.ownerId, JSON.stringify({ kind: "selection", encrypted }), Date.now() + 600_000).run();
+      return new Response(null, { status: 303, headers: { location: `/office?meta_ticket=${ticket}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+    }
+    if (id === "pending" && request.method === "GET") {
+      const cfg = oauthConfig(env);
+      const row = await st.db.prepare("SELECT data FROM auto_publish_oauth WHERE state = ? AND owner_id = ? AND expires_at > ?")
+        .bind(url.searchParams.get("ticket") ?? "", st.ownerId, Date.now()).first<{ data: string }>();
+      if (!row) fail("Selección expirada; vuelve a autorizar Meta");
+      const pending = JSON.parse(row!.data);
+      if (pending.kind !== "selection") fail("Ticket incorrecto");
+      const data = JSON.parse(await decryptToken(cfg.secret, pending.encrypted));
+      return json(200, { ok: true, platform: data.platform, pages: (data.pages as MetaPage[]).map(p => ({ id: p.id, name: p.name, instagramAccountId: p.instagram_business_account?.id })) });
+    }
+    if (id === "complete" && request.method === "POST") {
+      const cfg = oauthConfig(env);
+      const body = await bodyOf(request);
+      const ticket = stringOf(body.ticket, "ticket");
+      const row = await st.db.prepare("SELECT data FROM auto_publish_oauth WHERE state = ? AND owner_id = ? AND expires_at > ?").bind(ticket, st.ownerId, Date.now()).first<{ data: string }>();
+      if (!row) fail("Selección expirada; vuelve a autorizar Meta");
+      const pending = JSON.parse(row!.data);
+      if (pending.kind !== "selection") fail("Ticket incorrecto");
+      const data = JSON.parse(await decryptToken(cfg.secret, pending.encrypted));
+      const page = (data.pages as MetaPage[]).find(p => p.id === body.pageId);
+      if (!page) fail("Página no autorizada");
+      const platform = platformOf(data.platform);
+      const connectionId = `${platform}_${page!.id}`;
+      const record: store.MetaConnectionRecord = { id: connectionId, platform, pageId: page!.id, instagramAccountId: page!.instagram_business_account?.id,
+        accountType: page!.instagram_business_account?.account_type, tokenEncrypted: await encryptToken(cfg.secret, page!.access_token), tokenExpiresAt: data.expiresAt,
+        scopes: data.scopes, createdAt: Date.now(), updatedAt: Date.now() };
+      // Single-use selection + upsert transaction. Concurrent completion cannot reuse ticket.
+      await st.db.batch([
+        st.db.prepare(`INSERT INTO meta_connections(id, owner_id, platform, page_id, instagram_account_id, token_encrypted, token_expires_at, scopes, created_at, updated_at, data)
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM auto_publish_oauth WHERE state = ? AND owner_id = ? AND expires_at > ?)
+          ON CONFLICT(owner_id, id) DO UPDATE SET token_encrypted = excluded.token_encrypted, token_expires_at = excluded.token_expires_at, scopes = excluded.scopes,
+          page_id = excluded.page_id, instagram_account_id = excluded.instagram_account_id, updated_at = excluded.updated_at, data = excluded.data`)
+          .bind(record.id, st.ownerId, platform, record.pageId!, record.instagramAccountId ?? null, record.tokenEncrypted, record.tokenExpiresAt!, record.scopes.join(","), record.createdAt, record.updatedAt, JSON.stringify(record), ticket, st.ownerId, Date.now()),
+        st.db.prepare("DELETE FROM auto_publish_oauth WHERE state = ? AND owner_id = ?").bind(ticket, st.ownerId),
+      ]);
+      return json(200, { ok: true, id: connectionId });
+    }
+    if (id && !action && request.method === "DELETE") {
+      const connections = await store.listMetaConnections(st);
+      const connection = connections.find(c => c.id === id);
+      if (!connection) throw new StoreError("not-found", "Conexión no encontrada");
+      await store.deleteMetaConnection(st, id, connection.platform);
+      return json(200, { ok: true, disconnected: true, platform: connection.platform });
+    }
+    if (id && action === "token" && request.method === "GET") {
+      const cfg = oauthConfig(env);
+      const connection = (await store.listMetaConnections(st)).find(c => c.id === id);
+      if (!connection) throw new StoreError("not-found", "Conexión no encontrada");
+      const token = await store.getDecryptedToken(st, id, connection.platform, cfg.secret);
+      if (!token) return json(200, { ok: true, valid: false });
+      const result = await validateMetaToken({ accessToken: token, appId: cfg.clientId, appSecret: cfg.clientSecret });
+      return json(200, result);
+    }
+  }
+  if (resource === "schedule" && !id) {
+    if (request.method === "GET") return json(200, { ok: true, schedule: await getSchedule(st) });
+    if (request.method === "POST") {
+      const schedule = validateSchedule(await bodyOf(request));
+      await marketing.metaSet(st, "autopublish_weekly_schedule", JSON.stringify(schedule));
+      return json(200, { ok: true, schedule });
+    }
+  }
+  if (resource === "jobs") {
+    if (!id && request.method === "GET") return json(200, { ok: true, jobs: await store.listAutoPublishJobs(st) });
+    if (!id && request.method === "POST") return createJob(await bodyOf(request), st, env);
+    if (id) {
+      const found = await store.getAutoPublishJob(st, id);
+      if (!found) throw new StoreError("not-found", "Trabajo no encontrado");
+      const job = found.record;
+      if (!action && request.method === "GET") return json(200, { ok: true, job, events: await store.jobEvents(st, id) });
+      if (action === "resolve" && request.method === "POST") {
+        const body = await bodyOf(request);
+        if (job.status !== "needs_review" || body.checkedInMeta !== true) fail("Requiere comprobar el resultado en Meta antes de resolver");
+        let resolved: store.AutoPublishJobRecord;
+        if (body.outcome === "published") {
+          const metaPostId = stringOf(body.metaPostId, "metaPostId");
+          if (!/^[0-9_]{1,100}$/.test(metaPostId)) fail("ID de publicación Meta inválido");
+          resolved = { ...job, status: "published", metaPostId, retryable: false, errorMessage: "Publicación verificada manualmente en Meta" };
+        } else if (body.outcome === "not_published") {
+          if (job.retryCount >= job.maxRetries) fail("Reintentos agotados");
+          resolved = { ...job, status: "pending", progress: undefined, nextAttemptAt: new Date().toISOString(), retryable: true,
+            errorMessage: "Propietario confirmó en Meta que NO se publicó; reenvío autorizado manualmente" };
+        } else return json(400, { ok: false, error: "Resultado inválido" });
+        if (!await store.transitionJob(st, resolved, "needs_review")) throw new StoreError("duplicate", "El trabajo ya fue resuelto");
+        return json(200, { ok: true, job: resolved });
+      }
+      if (action === "retry" && request.method === "POST") {
+        if (job.status !== "failed" || !job.retryable || job.retryCount >= job.maxRetries || job.progress?.publishStarted) fail("Este trabajo no admite reintento seguro");
+        if (!await store.transitionJob(st, { ...job, status: "pending", errorMessage: undefined, nextAttemptAt: new Date().toISOString() }, "failed")) throw new StoreError("duplicate", "El trabajo cambió durante la solicitud");
+        return json(200, { ok: true, retried: true, retryCount: job.retryCount });
+      }
+      if (!action && request.method === "DELETE") {
+        if (!["pending", "failed"].includes(job.status)) fail("Solo se pueden cancelar trabajos pendientes o fallidos");
+        if (!await store.transitionJob(st, { ...job, status: "cancelled" }, job.status)) throw new StoreError("duplicate", "El trabajo ya está en ejecución");
+        return json(200, { ok: true, cancelled: true });
+      }
+    }
+  }
+  if (resource === "publish-now" && !id && request.method === "POST") {
+    if (env.AUTOPUBLISH_ENABLED !== "true") return json(409, { ok: false, error: "Publicación real deshabilitada" });
+    const body = await bodyOf(request);
+    const jobId = stringOf(body.jobId, "jobId");
+    const job = (await store.getAutoPublishJob(st, jobId))?.record;
+    if (!job || job.status !== "pending") fail("Selecciona un trabajo pendiente");
+    if (Date.parse(job!.scheduledAt) > Date.now()) fail("Aún no llegó la fecha programada");
+    await runAutoPublish(env, Date.now(), jobId);
+    return json(200, { ok: true, job: (await store.getAutoPublishJob(st, jobId))?.record });
+  }
+  return json(404, { ok: false, error: "ruta autopublish no encontrada" });
+}
+
+async function createJob(body: Record<string, unknown>, st: OwnerStore, env: AutoPublishEnv): Promise<Response> {
+  const platform = platformOf(body.platform);
+  const contentType = formatOf(body.contentType);
+  if (!supportedFormat(platform, contentType)) fail("Formato no disponible: reels requieren MP4 real; historias de Facebook no están implementadas");
+  const caption = stringOf(body.caption, "caption");
+  if (caption.length > 2200) fail("Caption máximo 2200 caracteres");
+  let scheduledAt: string;
+  try { scheduledAt = bogotaNoon(body.scheduledDate !== undefined ? stringOf(body.scheduledDate, "scheduledDate") : stringOf(body.scheduledAt, "scheduledAt").slice(0, 10)); }
+  catch { return json(400, { ok: false, error: "Fecha inválida: usa YYYY-MM-DD" }); }
+  if (body.scheduledAt && body.scheduledAt !== scheduledAt) fail("Usa scheduledDate YYYY-MM-DD; hora fija 12:00 Bogotá");
+  if (Date.parse(scheduledAt) <= Date.now() || Date.parse(scheduledAt) > Date.now() + 90 * 86400_000) fail("Programa una fecha futura dentro de los próximos 90 días");
+  const day = DAYS[new Date(scheduledAt).getUTCDay()];
+  if (!(await getSchedule(st))[day].includes(contentType)) fail("El calendario semanal no permite este formato en esa fecha");
+  const connectionId = stringOf(body.connectionId, "connectionId");
+  const connection = await store.getMetaConnection(st, connectionId, platform);
+  if (!connection) fail("Selecciona una cuenta autorizada de la plataforma");
+  if (contentType === "historia" && connection!.record.accountType !== "BUSINESS") fail("Historias requieren Instagram Business");
+  if (!Array.isArray(body.mediaIds) || body.mediaIds.some(id => typeof id !== "string")) fail("mediaIds requerido: subir JPEG primero");
+  const mediaIds = body.mediaIds as string[];
+  if (contentType === "carousel" ? mediaIds.length < 2 || mediaIds.length > 10 : mediaIds.length !== 1) fail("Post/historia requiere 1 JPEG; carrusel entre 2 y 10");
+  if (new Set(mediaIds).size !== mediaIds.length) fail("El carrusel contiene archivos duplicados");
+  await mediaUrls(st, mediaIds, env, contentType === "historia");
+  let contentUpdatedAt: number | undefined;
+  let designUpdatedAt: number | undefined;
+  let contentId: string | undefined;
+  let designId: string | undefined;
+  if (body.contentId || body.designId) {
+    contentId = stringOf(body.contentId, "contentId"); designId = stringOf(body.designId, "designId");
+    const content = await marketing.getContent(st, contentId);
+    const design = await marketing.getDesign(st, designId);
+    if (!content || !design || content.record.designId !== designId || content.record.status !== "Aprobado" || design.record.status !== "Aprobado") fail("Contenido y diseño vinculado deben estar aprobados en D1");
+    const normalized = content!.record.format === "carrusel" ? "carousel" : content!.record.format;
+    if (normalized !== contentType || (design!.record.format === "story" ? "historia" : design!.record.format) !== contentType || content!.record.caption.trim() !== caption) fail("El formato/texto debe coincidir con Marketing Studio");
+    if (body.contentUpdatedAt !== content!.record.updatedAt || body.designUpdatedAt !== design!.record.updatedAt) fail("El contenido cambió durante la preparación; vuelve a cargarlo");
+    if (content!.record.scheduledDate !== scheduledAt.slice(0, 10)) fail("La fecha debe coincidir con Marketing Studio");
+    contentUpdatedAt = content!.record.updatedAt; designUpdatedAt = design!.record.updatedAt;
+  }
+  const identity = contentId ? [contentId] : [caption, mediaIds];
+  const dedupeKey = await sha256(JSON.stringify([platform, connectionId, contentType, identity, scheduledAt]));
+  const now = Date.now();
+  const id = `job_${crypto.randomUUID()}`;
+  await store.createAutoPublishJob(st, { id, platform, contentType, connectionId, contentId, designId, contentUpdatedAt, designUpdatedAt,
+    caption, mediaIds, scheduledAt, status: "pending", retryCount: 0, maxRetries: 3, dedupeKey, createdAt: now, updatedAt: now });
+  return json(201, { ok: true, id, dedupeKey });
+}

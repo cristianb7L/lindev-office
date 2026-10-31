@@ -13,7 +13,8 @@
     "test:api-adapters": "node --require ./tests/register-typescript.cjs --test tests/api-adapters.test.ts",
     "test:ai": "node --require ./tests/register-typescript.cjs --test tests/ai-client.test.ts",
     "test:storage": "node --require ./tests/register-typescript.cjs --test tests/storage-provider.test.ts",
-    "test:all": "node --require ./tests/register-typescript.cjs --test tests/creative-engine.test.ts tests/marketing-bridge.test.ts tests/backup.test.ts tests/api-adapters.test.ts tests/storage-provider.test.ts",
+    "test:autopublish": "node --require ./tests/register-typescript.cjs --test tests/autopublish.test.ts",
+    "test:all": "node --require ./tests/register-typescript.cjs --test tests/creative-engine.test.ts tests/marketing-bridge.test.ts tests/backup.test.ts tests/api-adapters.test.ts tests/storage-provider.test.ts tests/autopublish.test.ts",
     "previews:creative": "node --require ./tests/register-typescript.cjs tests/generate-creative-previews.ts"
   },
   "dependencies": {

@@ -9,7 +9,7 @@
  *   - /api/* privado → sesión válida + CSRF en métodos que mutan estado.
  *
  * D1 se accede solo después de validar sesión, propietario y CSRF.
- * No llama a Meta ni expone secretos (Worker Secrets).
+ * Meta solo se llama desde las rutas autorizadas y el ejecutor opt-in; no expone secretos.
  */
 
 import {
@@ -36,11 +36,16 @@ import {
 } from "./session";
 import {
   OwnerStore,
-  StoreError,
-  httpStatusForStoreError,
 } from "./db/types";
 import * as store from "./db/store";
 import * as migration from "./db/migration";
+import { handleAi } from "./ai/routes";
+import type { DeepSeekEnv } from "./ai/deepseek";
+import { runAutoPublish } from "./autopublish/runner";
+import { serveMedia } from "./autopublish/media";
+import type { AutoPublishEnv } from "./autopublish/types";
+import { handleAutopublishApi } from "./autopublish/routes";
+import { readJsonBody, safeApi } from "./http";
 
 /** D1 binding (Fase 2). En pruebas locales es el stub de node:sqlite. */
 interface D1DatabaseLike {
@@ -48,7 +53,7 @@ interface D1DatabaseLike {
   batch: (statements: unknown[]) => Promise<unknown>;
 }
 
-export interface Env {
+export interface Env extends DeepSeekEnv, AutoPublishEnv {
   /** Binding de assets estáticos: requerido con run_worker_first=true. */
   ASSETS?: { fetch: typeof fetch };
 
@@ -66,6 +71,9 @@ export interface Env {
   SESSION_SECRET?: string;
   /** Client secret de la OAuth App (wrangler secret put GH_CLIENT_SECRET). */
   GH_CLIENT_SECRET?: string;
+
+  /** Clave para cifrar tokens de Meta en D1 (wrangler secret put META_ENCRYPTION_SECRET). */
+  META_ENCRYPTION_SECRET?: string;
 }
 
 /** Contexto de sesión ya verificada, listo para el repositorio. */
@@ -76,42 +84,6 @@ interface ApiContext {
 
 function ownerStoreOf(ctx: ApiContext): OwnerStore {
   return { db: ctx.env.DB as D1Database, ownerId: ctx.session.id };
-}
-
-async function readJsonBody(request: Request, limitBytes = 8 * 1024 * 1024): Promise<unknown> {
-  const text = await request.text();
-  if (text.length > limitBytes) {
-    throw new StoreError("validation", `cuerpo demasiado grande (${text.length} bytes)`);
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new StoreError("validation", "cuerpo no es JSON válido");
-  }
-}
-
-function storeErrorToResponse(err: StoreError): Response {
-  return json(httpStatusForStoreError(err), {
-    ok: false,
-    error: err.message,
-    ...(err.detail ? { detail: err.detail } : {}),
-  });
-}
-
-/** Traduce StoreError → Response; valida también que no sea otro error. */
-function safeApi(handler: () => Promise<Response>): Promise<Response> {
-  return handler().catch((err: unknown) => {
-    if (err instanceof StoreError) return storeErrorToResponse(err);
-    return json(500, { ok: false, error: "error interno de la API" });
-  });
-}
-
-function idFromPath(url: URL, entity: string): string | null {
-  const parts = url.pathname.split("/").filter(Boolean); // ["api","v1",entity, id?]
-  const rest = parts.slice(3);
-  if (rest.length === 0) return null;
-  if (rest.length === 1) return decodeURIComponent(rest[0]);
-  return null; // /api/v1/<entity>/a/b no existe
 }
 
 /** Handler /api/v1*: sesión verificada + owner + CSRF en mutaciones. */
@@ -141,6 +113,8 @@ async function handleApiV1(request: Request, url: URL, session: SessionClaims, e
     const id = parts.length > 3 ? decodeURIComponent(parts[3]) : null;
 
     switch (resource) {
+      case "ai":
+        return handleAi(request, url, env, ownerStoreOf(ctx));
       // ── Resumen ──
       case "summary": {
         if (request.method !== "GET") return json(405, { ok: false, error: "método no permitido" });
@@ -508,6 +482,7 @@ async function handleAuthRoutes(request: Request, url: URL, env: Env): Promise<R
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/autopublish-media/")) return serveMedia(request, env);
 
     // 1) Diagnóstico público mínimo, sin datos.
     if (url.pathname === "/api/health") {
@@ -516,7 +491,8 @@ export default {
         service: "lindev-office-worker",
         phase: env.DB ? "2-d1" : "1b-github-oauth",
         auth: "github-oauth-pkce",
-        publishCron: "0 17 * * * (12:00 Bogotá)",
+        publishCron: "jobs due 17:00 UTC (12:00 Bogotá); triggers disabled in repository",
+        autopublish: env.AUTOPUBLISH_ENABLED === "true" ? "enabled" : "disabled",
         dataBound: Boolean(env.DB),
       });
     }
@@ -562,6 +538,10 @@ export default {
       // Fase 2: D1 (campañas, contenidos, diseños, historial) — toda /api/v1
       // exige sesión + owner + CSRF (mutaciones) ya resueltos arriba.
       if (isApiV1(url.pathname)) {
+        // AutoPublish routes: /api/v1/autopublish/*
+        if (url.pathname === "/api/v1/autopublish" || url.pathname.startsWith("/api/v1/autopublish/")) {
+          return safeApi(() => handleAutopublishApi(request, url, session, env));
+        }
         return handleApiV1(request, url, session, env);
       }
       if (url.pathname === "/api/whoami") {
@@ -586,16 +566,7 @@ export default {
     });
   },
 
-  async scheduled(_event: ScheduledController, _env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(
-      (async () => {
-        console.log(JSON.stringify({
-          cron: "autopublish",
-          env: "dry-run",
-          firedAt: new Date().toISOString(),
-          note: "12:00 Bogotá — sin bindings: no se publicó nada por diseño",
-        }));
-      })(),
-    );
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runAutoPublish(env, event.scheduledTime));
   },
 };
