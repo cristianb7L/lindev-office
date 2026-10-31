@@ -243,6 +243,14 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
     await runAutoPublish(env, Date.now(), jobId);
     return json(200, { ok: true, job: (await store.getAutoPublishJob(st, jobId))?.record });
   }
+  if (resource === "publish-test-now" && !id && request.method === "POST") {
+    const body = await bodyOf(request);
+    const jobId = stringOf(body.jobId, "jobId");
+    const job = (await store.getAutoPublishJob(st, jobId))?.record;
+    if (!job || job.status !== "pending") fail("Selecciona un trabajo pendiente");
+    await runAutoPublish(env, Date.now(), jobId, true);
+    return json(200, { ok: true, job: (await store.getAutoPublishJob(st, jobId))?.record });
+  }
   return json(404, { ok: false, error: "ruta autopublish no encontrada" });
 }
 
@@ -252,13 +260,16 @@ async function createJob(body: Record<string, unknown>, st: OwnerStore, env: Aut
   if (!supportedFormat(platform, contentType)) fail("Formato no disponible: reels requieren MP4 real; historias de Facebook no están implementadas");
   const caption = stringOf(body.caption, "caption");
   if (caption.length > 2200) fail("Caption máximo 2200 caracteres");
+  const immediate = body.immediate === true;
   let scheduledAt: string;
-  try { scheduledAt = bogotaNoon(body.scheduledDate !== undefined ? stringOf(body.scheduledDate, "scheduledDate") : stringOf(body.scheduledAt, "scheduledAt").slice(0, 10)); }
+  try { scheduledAt = immediate ? new Date().toISOString() : bogotaNoon(body.scheduledDate !== undefined ? stringOf(body.scheduledDate, "scheduledDate") : stringOf(body.scheduledAt, "scheduledAt").slice(0, 10)); }
   catch { return json(400, { ok: false, error: "Fecha inválida: usa YYYY-MM-DD" }); }
   if (body.scheduledAt && body.scheduledAt !== scheduledAt) fail("Usa scheduledDate YYYY-MM-DD; hora fija 12:00 Bogotá");
-  if (Date.parse(scheduledAt) <= Date.now() || Date.parse(scheduledAt) > Date.now() + 90 * 86400_000) fail("Programa una fecha futura dentro de los próximos 90 días");
-  const day = DAYS[new Date(scheduledAt).getUTCDay()];
-  if (!(await getSchedule(st))[day].includes(contentType)) fail("El calendario semanal no permite este formato en esa fecha");
+  if (!immediate && (Date.parse(scheduledAt) <= Date.now() || Date.parse(scheduledAt) > Date.now() + 90 * 86400_000)) fail("Programa una fecha futura dentro de los próximos 90 días");
+  if (!immediate) {
+    const day = DAYS[new Date(scheduledAt).getUTCDay()];
+    if (!(await getSchedule(st))[day].includes(contentType)) fail("El calendario semanal no permite este formato en esa fecha");
+  }
   const connectionId = stringOf(body.connectionId, "connectionId");
   const connection = await store.getMetaConnection(st, connectionId, platform);
   if (!connection) fail("Selecciona una cuenta autorizada de la plataforma");

@@ -97,6 +97,7 @@ export function cancelAutoPublishJob(id: string) { return call<{ ok: boolean; ca
 export function getWeeklySchedule() { return call<{ ok: boolean; schedule: WeeklySchedule }>("/schedule"); }
 export function setWeeklySchedule(schedule: Partial<WeeklySchedule>) { return call<{ ok: boolean; schedule: WeeklySchedule }>("/schedule", schedule); }
 export function publishNow(jobId: string) { return call<{ ok: boolean; job: AutoPublishJob }>("/publish-now", { jobId }); }
+export function publishTestNow(jobId: string) { return call<{ ok: boolean; job: AutoPublishJob }>("/publish-test-now", { jobId }); }
 export function autoPublishStatus() { return call<{ enabled: boolean; configured: boolean }>("/status"); }
 export function pendingMetaAccounts(ticket: string) { return call<{ platform: AutoPublishPlatform; pages: { id: string; name: string; instagramAccountId?: string }[] }>(`/connections/pending?ticket=${encodeURIComponent(ticket)}`); }
 export function completeMetaConnection(ticket: string, pageId: string) { return call<{ ok: boolean }>("/connections/complete", { ticket, pageId }); }

@@ -13,8 +13,8 @@ async function optionalRecord<T>(promise: Promise<T>): Promise<T | null> {
 }
 
 /** Same executor for scheduled and manual jobs. Defaults to OFF even with credentials. */
-export async function runAutoPublish(env: AutoPublishEnv, now = Date.now(), onlyJobId?: string) {
-  if (env.AUTOPUBLISH_ENABLED !== "true") return { enabled: false, processed: 0 };
+export async function runAutoPublish(env: AutoPublishEnv, now = Date.now(), onlyJobId?: string, force = false) {
+  if (!force && env.AUTOPUBLISH_ENABLED !== "true") return { enabled: false, processed: 0 };
   if (!env.DB || !env.OWNER_GITHUB_ID || !env.META_ENCRYPTION_SECRET) return { enabled: true, processed: 0, error: "Configuración incompleta" };
   const st: OwnerStore = { db: env.DB, ownerId: env.OWNER_GITHUB_ID.trim(), now: () => now };
   await store.recoverInterruptedJobs(st, now);

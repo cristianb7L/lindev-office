@@ -36,7 +36,7 @@ import {
   cancelAutoPublishJob,
   getWeeklySchedule,
   setWeeklySchedule,
-  publishNow, autoPublishStatus, pendingMetaAccounts, completeMetaConnection, uploadPublishJpeg, getJobEvents, resolvePublishJob,
+  publishNow, publishTestNow, autoPublishStatus, pendingMetaAccounts, completeMetaConnection, uploadPublishJpeg, getJobEvents, resolvePublishJob,
 } from "@/lib/autopublish-storage";
 
 import { apiGetContents, apiRescheduleContent } from "@/lib/api-marketing-storage";
@@ -83,7 +83,18 @@ const STATUS_LABELS: Record<AutoPublishJob["status"], { label: string; color: st
 
 const FORMAT_OPTIONS: readonly AutoPublishContentType[] = ["post", "carousel", "reel", "historia"];
 
+
 export default function AutoPublishView() {
+  const handlePublishTestNow = async () => {
+    if (!window.confirm("Esta acción publicará contenido real en @lindev.ai. ¿Continuar?")) return;
+    try {
+      const job = await createAutoPublishJob({ platform: "instagram", contentType: "post", immediate: true, caption: "La IA necesita dirección.\n\nDefine el objetivo. Conecta el contexto. Mantén la revisión humana en cada decisión importante.\n\nExploremos tu próximo proyecto", connectionId: "instagram_1306868555839171", mediaIds: ["c01769fe-939a-42df-a6e8-dc861d441d37"] } as any);
+      const res = await publishTestNow(job.id);
+      setLastAction(`Publicado: ${res.job.metaPostId ?? res.job.id}`);
+      await loadJobs();
+    } catch (e: any) { setLastAction(e?.message ?? "Error"); }
+  };
+
   const [tab, setTab] = useState<Tab>("overview");
   const [connections, setConnections] = useState<AutoPublishConnection[]>([]);
   const [jobs, setJobs] = useState<AutoPublishJob[]>([]);
