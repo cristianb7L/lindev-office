@@ -1,5 +1,7 @@
 "use client";
 
+import { useStorageMode } from "@/lib/use-storage-mode";
+
 import React, { useState, useEffect, useRef } from "react";
 import {
   Sparkles,
@@ -19,18 +21,20 @@ import EditorialCalendar from "./marketing/EditorialCalendar";
 import CreativeStudio from "./marketing/CreativeStudio";
 import {
   getContents,
+  getCreativeDesign,
   getCampaigns,
   saveContent,
   createDefaultSlides,
   type ContentItem,
   type Campaign,
 } from "@/lib/storage-provider";
-import { contentItemToDesign, designFieldsForLinkedItem } from "@/lib/creative-engine/bridge";
+import { persistDesignAndLinkedContents, persistLibraryItem } from "@/lib/creative-persistence";
 import type { CreativeDesignRecord } from "@/lib/creative-engine/types";
 
 type MarketingTab = "creative" | "library" | "editor" | "campaigns" | "calendar";
 
 export default function MarketingStudioView() {
+  const storageMode = useStorageMode();
   const [activeTab, setActiveTab] = useState<MarketingTab>("creative");
   const [contents, setContents] = useState<ContentItem[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
@@ -71,7 +75,7 @@ export default function MarketingStudioView() {
 
   useEffect(() => {
     refreshData();
-  }, []);
+  }, [storageMode]);
 
   const handleRetry = () => {
     setError(null);
@@ -97,11 +101,15 @@ export default function MarketingStudioView() {
     setActiveTab("editor");
   };
 
-  const handleSelectContentForEdit = (item: ContentItem) => {
+  const handleSelectContentForEdit = async (item: ContentItem) => {
     // Piezas vinculadas a Creative Engine vuelven al estudio; conservan su diseño.
     if (item.designId) {
-      setPendingDesign(contentItemToDesign(item));
-      setActiveTab("creative");
+      try {
+        const stored = await getCreativeDesign(item.designId);
+        if (!stored) throw new Error("El diseño vinculado no está disponible en el almacenamiento seleccionado.");
+        setPendingDesign(stored);
+        setActiveTab("creative");
+      } catch (err) { setSaveError(err instanceof Error ? err.message : "Error al cargar el diseño"); }
       return;
     }
     setEditingContent(item);
@@ -109,9 +117,11 @@ export default function MarketingStudioView() {
   };
 
   const handleDesignSaved = async (design: CreativeDesignRecord) => {
-    const linked = (await getContents()).filter((item) => item.designId === design.id);
-    for (const item of linked) await saveContent({ ...item, ...designFieldsForLinkedItem(design) });
-    if (linked.length > 0) refreshData();
+    setSaveError(null);
+    setLastSaved(null);
+    const stored = await persistDesignAndLinkedContents(design);
+    setContents(await getContents());
+    return stored;
   };
 
   const handleSaveFromEditor = async (updated: ContentItem) => {
@@ -132,18 +142,21 @@ export default function MarketingStudioView() {
   };
 
   const handleSendToLibrary = async (item: ContentItem) => {
-    if (saveLockRef.current) return;
+    if (saveLockRef.current) throw new Error("Hay otro guardado en curso. Reintenta cuando termine.");
     saveLockRef.current = true;
     setSaveError(null);
+    setLastSaved(null);
     try {
-      await saveContent(item);
-      setLastSaved(item.title);
+      const stored = await persistLibraryItem(item);
+      const refreshed = await getContents();
+      setContents(refreshed);
+      setLastSaved(stored.title);
       setTimeout(() => setLastSaved(null), 3000);
       setEditingContent(null);
-      refreshData();
       setActiveTab("library");
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Error al enviar a la biblioteca");
+      throw err;
     } finally {
       saveLockRef.current = false;
     }
@@ -289,7 +302,7 @@ export default function MarketingStudioView() {
 
       {/* Tab Contents */}
       <div hidden={activeTab !== "creative"}>
-        <CreativeStudio active={activeTab === "creative"} campaigns={campaigns} initialBrief={creativeBrief} pendingDesign={pendingDesign} onSendToLibrary={handleSendToLibrary} onDesignSaved={handleDesignSaved} />
+        <CreativeStudio active={activeTab === "creative"} campaigns={campaigns} initialBrief={creativeBrief} pendingDesign={pendingDesign} onSendToLibrary={handleSendToLibrary} onDesignSaved={handleDesignSaved} onSynced={async () => { setContents(await getContents()); setCampaigns(await getCampaigns()); }} />
       </div>
       {activeTab === "library" && (
         <ContentLibrary

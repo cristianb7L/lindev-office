@@ -9,7 +9,7 @@ import type {
   CarouselSlideData,
 } from "@/lib/marketing-storage";
 import { sanitizeNoHashtags, createDefaultSlides } from "@/lib/marketing-storage";
-import { apiClient, type StorageMode } from "@/lib/api-client";
+import { apiClient, ApiRequestError, type StorageMode } from "@/lib/api-client";
 
 const STORAGE_MODE_KEY = "lindev_storage_mode";
 
@@ -23,6 +23,11 @@ function readStorageMode(): StorageMode {
 }
 
 let storageMode: StorageMode = readStorageMode();
+const modeListeners = new Set<() => void>();
+export function subscribeStorageMode(listener: () => void) {
+  modeListeners.add(listener);
+  return () => { modeListeners.delete(listener); };
+}
 
 export function getStorageMode(): StorageMode {
   return storageMode;
@@ -31,6 +36,7 @@ export function getStorageMode(): StorageMode {
 export function setStorageMode(mode: StorageMode) {
   storageMode = mode;
   apiClient.setMode(mode);
+  for (const listener of modeListeners) listener();
   if (typeof window !== "undefined") {
     try { localStorage.setItem(STORAGE_MODE_KEY, mode); } catch { /* ignore */ }
   }
@@ -151,8 +157,9 @@ export async function getContentById(id: string): Promise<ContentItem | null> {
   try {
     const { record } = await apiClient.getContent(id);
     return toContentItem(record);
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 404) return null;
+    throw error;
   }
 }
 
@@ -176,6 +183,7 @@ export async function saveContent(content: ContentSaveInput): Promise<ContentIte
     const { saveContent: saveLocalContent } = await import("@/lib/marketing-storage");
     return saveLocalContent(content as Parameters<typeof saveLocalContent>[0]);
   }
+  const existing = content.id ? await getContentById(content.id) : null;
   const cleanCaption = sanitizeNoHashtags(content.caption || "");
   const now = Date.now();
   const id = content.id || `content_${now}_${Math.random().toString(36).substring(2, 6)}`;
@@ -183,13 +191,13 @@ export async function saveContent(content: ContentSaveInput): Promise<ContentIte
     ...content,
     id,
     caption: cleanCaption,
-    createdAt: content.createdAt ?? now,
+    createdAt: existing?.createdAt ?? content.createdAt ?? now,
     updatedAt: now,
   };
 
-  if (content.id) {
-    await apiClient.updateContent(content.id, payload);
-    const { record } = await apiClient.getContent(content.id);
+  if (existing) {
+    await apiClient.updateContent(id, payload);
+    const { record } = await apiClient.getContent(id);
     return toContentItem(record);
   }
   const { id: createdId } = await apiClient.createContent(payload);
@@ -207,3 +215,19 @@ export async function deleteContent(id: string): Promise<void> {
 
 export { sanitizeNoHashtags, createDefaultSlides };
 export type { Campaign, CampaignStatus, ContentItem, ContentStatus, ContentItemFormat, CarouselSlideData, StorageMode };
+
+// Creative Engine uses the same explicit storage mode as Marketing Studio.
+export async function getCreativeDesigns() {
+  if (storageMode === "local") return (await import("./creative-engine/storage")).getCreativeDesigns();
+  return (await import("./api-creative-storage")).apiGetCreativeDesigns();
+}
+
+export async function getCreativeDesign(id: string) {
+  if (storageMode === "local") return (await getCreativeDesigns()).find(d => d.id === id) ?? null;
+  return (await import("./api-creative-storage")).apiGetCreativeDesign(id);
+}
+
+export async function saveCreativeDesign(input: import("./api-creative-storage").DesignInput) {
+  if (storageMode === "local") return (await import("./creative-engine/storage")).saveCreativeDesign(input);
+  return (await import("./api-creative-storage")).apiSaveCreativeDesign(input);
+}

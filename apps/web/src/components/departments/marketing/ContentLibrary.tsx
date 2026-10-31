@@ -1,5 +1,7 @@
 "use client";
 
+import { useStorageMode } from "@/lib/use-storage-mode";
+
 import React, { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Search,
@@ -19,9 +21,9 @@ import {
 import type { ContentItem, ContentStatus } from "@/lib/storage-provider";
 import { deleteContent, saveContent, sanitizeNoHashtags } from "@/lib/storage-provider";
 import { downloadCarouselZip } from "@/lib/carousel-exporter";
-import { getCreativeDesigns } from "@/lib/creative-engine/storage";
+import { getCreativeDesigns, getCreativeDesign } from "@/lib/storage-provider";
 import { downloadCreativeZip } from "@/lib/creative-engine/exporter";
-import { getLinkedDesign, rowFormatLabel } from "@/lib/creative-engine/bridge";
+import { rowFormatLabel } from "@/lib/creative-engine/bridge";
 import { renderCreativeSvg } from "@/lib/creative-engine/renderers";
 import type { CreativeDesignRecord } from "@/lib/creative-engine/types";
 
@@ -58,6 +60,7 @@ export default function ContentLibrary({
   onCreateNew,
   onRefresh,
 }: ContentLibraryProps) {
+  const storageMode = useStorageMode();
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"Todos" | ContentStatus>("Todos");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -69,7 +72,12 @@ export default function ContentLibrary({
   // Prevención de guardados duplicados
   const saveLockRef = useRef(false);
 
-  useEffect(() => { setDesigns(getCreativeDesigns()); }, []);
+  useEffect(() => {
+    let cancelled = false;
+    getCreativeDesigns().then(items => { if (!cancelled) setDesigns(items); })
+      .catch(err => { if (!cancelled) setError(err instanceof Error ? err.message : "Error al cargar los diseños"); });
+    return () => { cancelled = true; };
+  }, [contents, storageMode]);
 
   const linkedDesignOf = (item: ContentItem): CreativeDesignRecord | null =>
     item.designId ? designs.find((design) => design.id === item.designId) ?? null : null;
@@ -104,7 +112,8 @@ export default function ContentLibrary({
 
   const handleDownload = async (item: ContentItem) => {
     try {
-      const linked = getLinkedDesign(item.designId);
+      const linked = item.designId ? await getCreativeDesign(item.designId) : null;
+      if (item.designId && !linked) throw new Error("Diseño vinculado no disponible");
       if (linked) await downloadCreativeZip(linked);
       else await downloadCarouselZip(item);
     } catch (err) {
@@ -256,7 +265,7 @@ export default function ContentLibrary({
       )}
 
       {/* Success toast */}
-      {lastSaved && (
+      {lastSaved && !error && (
         <div className="rounded-xl border border-[#10B981]/30 bg-[#10B981]/5 p-4 space-y-2">
           <div className="flex items-start gap-3">
             <Check className="w-5 h-5 text-[#10B981]" />
@@ -332,7 +341,7 @@ export default function ContentLibrary({
                 {/* Removed-design placeholder: content stays manageable */}
                 {item.designId && !linked && !item.slides && (
                   <div className="flex aspect-[4/5] items-center justify-center rounded-lg border border-dashed border-[#252552] bg-[#0E0E22] p-4 text-center text-[10px] font-mono text-[#71719c]">
-                    Diseño no disponible en este navegador
+                    Diseño no disponible en el almacenamiento seleccionado
                   </div>
                 )}
 

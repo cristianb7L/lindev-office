@@ -44,7 +44,7 @@ export function getCreativeDesigns(): CreativeDesignRecord[] {
 }
 
 export function saveCreativeDesign(
-  design: Omit<CreativeDesignRecord, "id" | "createdAt" | "updatedAt"> & { id?: string }
+  design: Omit<CreativeDesignRecord, "id" | "createdAt" | "updatedAt"> & { id?: string; createdAt?: number; updatedAt?: number }
 ): CreativeDesignRecord {
   const designs = getCreativeDesigns();
   const now = Date.now();
@@ -68,7 +68,7 @@ export function saveCreativeDesign(
   const newDesign: CreativeDesignRecord = {
     ...design,
     id: design.id || `cd_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    createdAt: now,
+    createdAt: design.createdAt || now,
     updatedAt: now,
   };
   designs.unshift(newDesign);

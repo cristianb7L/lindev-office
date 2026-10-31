@@ -1,10 +1,14 @@
 "use client";
 
+import { useStorageMode } from "@/lib/use-storage-mode";
+
 import { memo, useEffect, useId, useRef, useState } from "react";
 import { ArrowUpRight, Check, Download, Pause, Play, Save, Send, Sparkles } from "lucide-react";
 import { creativeDirector } from "@/lib/creative-engine/director";
 import { getFamiliesByFormat, getFamilyById } from "@/lib/creative-engine/families";
-import { getCreativeDesigns, saveCreativeDesign } from "@/lib/creative-engine/storage";
+import { getCreativeDesigns, getStorageMode, saveCreativeDesign } from "@/lib/storage-provider";
+import { getCreativeDesigns as getLocalDesigns } from "@/lib/creative-engine/storage";
+import { syncLocalCreativeDesign } from "@/lib/creative-persistence";
 import { designToContentItem, deriveDesignCaption } from "@/lib/creative-engine/bridge";
 import { AVAILABLE_FAMILY_IDS, createStarterContent, FORMAT_LABELS, INITIAL_FAMILIES, isFamilyAvailable, REEL_DURATION, renderCreativeSvg } from "@/lib/creative-engine/renderers";
 import { downloadCreativeZip } from "@/lib/creative-engine/exporter";
@@ -24,8 +28,11 @@ const Artwork = memo(function Artwork({ design, slide = 0, time = 0 }: { design:
   return <div data-artwork={design.format} dangerouslySetInnerHTML={{ __html: renderCreativeSvg(design, { slide, time, idPrefix: id }) }} />;
 });
 
-export default function CreativeStudio({ active, campaigns = [], initialBrief, pendingDesign, onSendToLibrary, onDesignSaved }: { active: boolean; campaigns?: Campaign[]; initialBrief?: { campaignId?: string; scheduledDate?: string } | null; pendingDesign?: CreativeDesignRecord | null; onSendToLibrary?: (item: ContentItem) => void; onDesignSaved?: (design: CreativeDesignRecord) => void; }) {
+export default function CreativeStudio({ active, campaigns = [], initialBrief, pendingDesign, onSendToLibrary, onDesignSaved, onSynced }: { active: boolean; campaigns?: Campaign[]; initialBrief?: { campaignId?: string; scheduledDate?: string } | null; pendingDesign?: CreativeDesignRecord | null; onSendToLibrary?: (item: ContentItem) => Promise<void>; onDesignSaved?: (design: CreativeDesignRecord) => Promise<CreativeDesignRecord>; onSynced?: () => Promise<void>; }) {
+  const storageMode = useStorageMode();
   const [design, setDesign] = useState(() => newDesign("post"));
+  const [localDesigns, setLocalDesigns] = useState<CreativeDesignRecord[]>([]);
+  const [localId, setLocalId] = useState("");
   const [saved, setSaved] = useState<CreativeDesignRecord[]>([]);
   const [dirty, setDirty] = useState(false);
   const drafts = useRef<Partial<Record<ContentFormat, { design: CreativeDesignRecord; dirty: boolean }>>>({});
@@ -49,7 +56,15 @@ export default function CreativeStudio({ active, campaigns = [], initialBrief, p
   // Prevención de guardados duplicados
   const saveLockRef = useRef(false);
 
-  useEffect(() => { setSaved(getCreativeDesigns()); }, []);
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    setSaved([]);
+    getCreativeDesigns().then(items => { if (!cancelled) setSaved(items); })
+      .catch(error => { if (!cancelled) setNotice(`No se pudieron cargar los diseños: ${error.message}`); });
+    setLocalDesigns(getLocalDesigns());
+    return () => { cancelled = true; };
+  }, [active, storageMode]);
   useEffect(() => { if (!active) setPlaying(false); }, [active]);
   useEffect(() => {
     if (!pendingDesign) return;
@@ -102,69 +117,82 @@ export default function CreativeStudio({ active, campaigns = [], initialBrief, p
   const suggest = () => {
     setProposal(creativeDirector.generateProposals({ format: design.format, topic: design.title, objective, audience, existingContent: design.content, availableFamilyIds: AVAILABLE_FAMILY_IDS })[0] || null);
   };
+  // Allocate once before the request: a lost response or partial failure keeps
+  // the same identity on retry, including for a newly created design.
+  const prepareDesign = (input: CreativeDesignRecord) => {
+    const prepared = { ...input, id: input.id || `cd_${crypto.randomUUID()}`, createdAt: input.createdAt || Date.now() };
+    setDesign(prepared);
+    return prepared;
+  };
+  const persist = (input: CreativeDesignRecord) => onDesignSaved ? onDesignSaved(input) : saveCreativeDesign(input);
+  const remember = (stored: CreativeDesignRecord) => {
+    setDesign(stored);
+    setSaved(items => [stored, ...items.filter(item => item.id !== stored.id)]);
+    setDirty(false);
+  };
   const save = async () => {
     if (saveLockRef.current) return;
     saveLockRef.current = true;
-    setSavingDesign(true);
-
+    setSavingDesign(true); setNotice("");
     try {
-      const result = saveCreativeDesign(design);
-      setDesign(result);
-      setSaved(getCreativeDesigns());
-      setDirty(false);
-      setNotice("Diseño guardado en este navegador.");
-      onDesignSaved?.(result);
-    } catch {
-      setNotice("No se pudo guardar. Revisa el espacio y los permisos del almacenamiento del navegador; tus cambios siguen abiertos.");
-    } finally {
-      setSavingDesign(false);
-      saveLockRef.current = false;
-    }
+      const result = await persist(prepareDesign(design));
+      remember(result);
+      setNotice(getStorageMode() === "cloud" ? "Diseño guardado en Cloud (D1)." : "Diseño guardado en este navegador.");
+    } catch (error) {
+      setDirty(true);
+      setNotice(`No se completó el guardado: ${error instanceof Error ? error.message : "error de almacenamiento"}. Tus cambios siguen abiertos; puedes reintentar.`);
+    } finally { setSavingDesign(false); saveLockRef.current = false; }
   };
   const setStatus = (status: CreativeDesignRecord["status"]) => update({ ...design, status });
-  /** Aprobación explícita del diseño existente: conserva id, vínculos y originales. */
   const approveDesign = async () => {
     if (saveLockRef.current) return;
     saveLockRef.current = true;
-    setSavingDesign(true);
+    setSavingDesign(true); setNotice("");
     try {
-      const approved = saveCreativeDesign({ ...design, status: "Aprobado" });
-      setDesign(approved);
-      setSaved(getCreativeDesigns());
-      setDirty(false);
-      setNotice("Diseño aprobado. AutoPublish ya puede programarlo con su contenido aprobado.");
-      onDesignSaved?.(approved);
-    } catch {
-      setNotice("No se pudo aprobar el diseño. Revisa el almacenamiento del navegador; el diseño sigue abierto.");
-    } finally {
-      setSavingDesign(false);
-      saveLockRef.current = false;
-    }
+      const prepared = prepareDesign(design);
+      const approved = await persist({ ...prepared, status: "Aprobado" });
+      remember(approved);
+      setNotice(getStorageMode() === "cloud" ? "Diseño aprobado en D1. Su contenido también debe estar aprobado en la biblioteca para AutoPublish." : "Diseño aprobado en este navegador. Sincronízalo con Cloud antes de usar AutoPublish.");
+    } catch (error) {
+      setDirty(true);
+      setNotice(`No se completó la aprobación: ${error instanceof Error ? error.message : "error de almacenamiento"}. Reintenta para confirmar diseño y contenido.`);
+    } finally { setSavingDesign(false); saveLockRef.current = false; }
   };
   const openSendModal = () => {
-    try {
-      const target = design.id ? design : saveCreativeDesign(design);
-      setDesign(target); setSaved(getCreativeDesigns()); setDirty(false);
-      setSendCaption(deriveDesignCaption(target));
-      setSendOpen(true); setNotice("");
-    } catch { setNotice("No se pudo guardar el diseño; revisa el almacenamiento del navegador antes de enviarlo a la biblioteca."); }
+    setSendCaption(deriveDesignCaption(design));
+    setSendCampaignId(design.campaignId || initialBrief?.campaignId || "");
+    setSendDate(design.scheduledDate || initialBrief?.scheduledDate || new Date().toISOString().split("T")[0]);
+    setSendOpen(true); setNotice("");
   };
-  const confirmSend = () => {
-    if (!onSendToLibrary) return;
-    if (sending) return;
+  const confirmSend = async () => {
+    if (!onSendToLibrary || saveLockRef.current) return;
+    saveLockRef.current = true;
+    setSending(true); setNotice("");
     try {
-      setSending(true);
-      const linked = { ...design, campaignId: sendCampaignId || undefined, scheduledDate: sendDate || undefined };
-      const stored = saveCreativeDesign(linked);
-      setDesign(stored); setSaved(getCreativeDesigns()); setDirty(false);
-      onDesignSaved?.(stored);
+      const linked = prepareDesign({ ...design, campaignId: sendCampaignId || undefined, scheduledDate: sendDate || undefined });
+      const stored = await persist(linked);
       const item = designToContentItem(stored, { campaignId: sendCampaignId || undefined, scheduledDate: sendDate || undefined });
-      if (sendCaption.trim()) item.caption = sanitizeNoHashtags(sendCaption);
-      onSendToLibrary(item);
+      item.caption = sanitizeNoHashtags(sendCaption);
+      await onSendToLibrary(item);
+      remember(stored);
       setSendOpen(false);
       setNotice("Pieza enviada a la Biblioteca de Contenido con su diseño vinculado.");
-    } catch { setNotice("No se pudo enviar a la biblioteca. El diseño sigue guardado y abierto."); }
-    finally { setSending(false); }
+    } catch (error) {
+      setDirty(true);
+      setNotice(`No se completó el envío: ${error instanceof Error ? error.message : "error de almacenamiento"}. Reintenta; se conservará el mismo diseño.`);
+    } finally { setSending(false); saveLockRef.current = false; }
+  };
+  const syncLocal = async () => {
+    if (saveLockRef.current || !localId) return;
+    saveLockRef.current = true; setSavingDesign(true); setNotice("");
+    try {
+      const stored = await syncLocalCreativeDesign(localId);
+      await onSynced?.();
+      remember(stored);
+      setNotice("Sincronización confirmada en D1. Se conservaron los IDs, las filas que ya existían en D1 y las copias locales.");
+    } catch (error) {
+      setNotice(`No se completó la sincronización: ${error instanceof Error ? error.message : "error de almacenamiento"}. Puedes reintentar sin crear copias.`);
+    } finally { setSavingDesign(false); saveLockRef.current = false; }
   };
   const openSavedDesign = (id: string) => {
     const item = saved.find((item) => item.id === id);
@@ -186,19 +214,23 @@ export default function CreativeStudio({ active, campaigns = [], initialBrief, p
     return <label className="block space-y-1.5 text-[11px] text-[#b5b5d2]" key={key}><span>{label}</span>{multiline ? <textarea className={fieldClass} rows={3} maxLength={limit} value={value} onChange={(event) => onChange(event.target.value)} /> : <input className={fieldClass} maxLength={limit} value={value} onChange={(event) => onChange(event.target.value)} />}</label>;
   };
 
-  return <section aria-label="Creative Engine 2.0" className="space-y-5">
+  return <section aria-label="Creative Engine 2.0"><fieldset disabled={savingDesign || sending} className="space-y-5 min-w-0">
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div><p className="text-[10px] tracking-[.24em] text-[#00C2FF] mb-2">LINDEV / CREATIVE ENGINE 2.0</p><h2 className="text-xl text-white">Una idea. Cuatro formas de contarla.</h2><p className="mt-1 text-xs text-[#9999ba]">Dirección de arte, edición y originales en un mismo espacio.</p></div>
-      <div className="flex gap-2"><button className={secondaryButton} disabled={exporting} onClick={async () => { setExporting(true); try { await downloadCreativeZip(design); setNotice("ZIP de originales SVG descargado."); } catch { setNotice("No se pudo exportar el diseño."); } finally { setExporting(false); } }}><Download size={14} />{exporting ? "Exportando…" : "Exportar SVG · ZIP"}</button><button className={secondaryButton} disabled={sending} onClick={openSendModal}><Send size={14} />Enviar a la biblioteca</button><select aria-label="Estado del diseño" className={`${fieldClass} w-auto`} value={design.status ?? "Borrador"} onChange={(event) => setStatus(event.target.value as CreativeDesignRecord["status"])}><option value="Borrador">Borrador</option><option value="Revisión">Revisión</option><option value="Aprobado">Aprobado</option></select><button className="flex items-center gap-2 rounded-lg border border-[#10B981]/50 bg-[#10B981]/10 px-3 py-2 text-xs font-semibold text-[#10B981] hover:bg-[#10B981]/20 disabled:opacity-40" onClick={approveDesign} disabled={(!dirty && design.status === "Aprobado") || savingDesign} title={design.status === "Aprobado" && !dirty ? "Este diseño ya está aprobado" : "Aprobar el diseño para AutoPublish"}>
-<Check size={14} />{savingDesign ? "Aprobando…" : design.status === "Aprobado" ? "Aprobado" : "Aprobar diseño"}</button>      <button className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#00C2FF] text-[#08081A] text-xs font-semibold" onClick={save} disabled={savingDesign}><Save size={14} />{savingDesign ? "Guardando…" : "Guardar diseño"}</button></div>
+      <div className="flex gap-2"><button className={secondaryButton} disabled={exporting} onClick={async () => { setExporting(true); try { await downloadCreativeZip(design); setNotice("ZIP de originales SVG descargado."); } catch { setNotice("No se pudo exportar el diseño."); } finally { setExporting(false); } }}><Download size={14} />{exporting ? "Exportando…" : "Exportar SVG · ZIP"}</button><button className={secondaryButton} disabled={sending} onClick={openSendModal}><Send size={14} />Enviar a la biblioteca</button><select aria-label="Estado del diseño" className={`${fieldClass} w-auto`} value={design.status ?? "Borrador"} onChange={(event) => setStatus(event.target.value as CreativeDesignRecord["status"])}><option value="Borrador">Borrador</option><option value="Revisión">Revisión</option><option value="Aprobado">Aprobado</option></select><button className="flex items-center gap-2 rounded-lg border border-[#10B981]/50 bg-[#10B981]/10 px-3 py-2 text-xs font-semibold text-[#10B981] hover:bg-[#10B981]/20 disabled:opacity-40" onClick={approveDesign} disabled={savingDesign} title={design.status === "Aprobado" && !dirty ? "Este diseño ya está aprobado" : "Aprobar el diseño para AutoPublish"}>
+<Check size={14} />{savingDesign ? "Procesando…" : design.status === "Aprobado" && !dirty && saved.some(item => item.id === design.id && item.status === "Aprobado") ? "Aprobado" : "Aprobar diseño"}</button>      <button className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#00C2FF] text-[#08081A] text-xs font-semibold" onClick={save} disabled={savingDesign}><Save size={14} />{savingDesign ? "Guardando…" : "Guardar diseño"}</button></div>
     </div>
+    {getStorageMode() === "cloud" && localDesigns.length > 0 && <div className="rounded-lg border border-[#353557] p-3 space-y-2 text-xs text-[#b5b5d2]">
+      <p>Recuperar copia local en Cloud: conserva los IDs y el contenido aprobado. Los registros que ya existen en D1 se conservan; las copias del navegador no se eliminan.</p>
+      <div className="flex gap-2"><select aria-label="Diseño local para sincronizar" className={fieldClass} value={localId} onChange={event => setLocalId(event.target.value)}><option value="">Selecciona una copia local</option>{localDesigns.map(item => <option key={item.id} value={item.id}>{FORMAT_LABELS[item.format]} · {item.title} · {item.status} · {item.id}</option>)}</select><button className={secondaryButton} disabled={!localId || dirty} onClick={syncLocal}>Sincronizar copia local con D1</button></div>
+    </div>}
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" aria-label="Formato">
       {(Object.keys(FORMAT_LABELS) as ContentFormat[]).map((format, index) => <button key={format} aria-pressed={design.format === format} onClick={() => switchFormat(format)} className={`text-left rounded-xl border px-4 py-3 transition-colors ${design.format === format ? "border-[#00C2FF] bg-[#00C2FF]/10" : "border-[#292945] bg-[#101024] hover:border-[#62628a]"}`}><span className="text-[10px] font-mono text-[#77779f]">0{index + 1} / </span><span className="text-sm text-white">{FORMAT_LABELS[format]}</span><span className="block mt-1 text-[10px] text-[#aaaac8]">{format === "post" || format === "carousel" ? "1080 × 1350 · 4:5" : "1080 × 1920 · 9:16"}{format === "reel" ? " · 9 s" : ""}</span></button>)}
     </div>
     <div className="flex flex-wrap items-center gap-3 text-xs">
       <label className="flex flex-1 min-w-48 items-center gap-2 text-[#aaaac8]">Guardados<select aria-label="Abrir diseño guardado" className={fieldClass} value={design.id} onChange={(event) => openSavedDesign(event.target.value)} disabled={dirty}><option value="">Nuevo diseño</option>{saved.filter((item) => isFamilyAvailable(item.visualFamilyId)).map((item) => <option key={item.id} value={item.id}>{FORMAT_LABELS[item.format]} · {item.title}</option>)}</select></label>
       <button className={secondaryButton} disabled={dirty} onClick={() => { setDesign(newDesign(design.format)); resetPreview(); }}>{design.format === "story" ? "Nueva" : "Nuevo"} {FORMAT_LABELS[design.format].toLowerCase()}</button>
-      <span className={dirty ? "text-amber-300" : "text-[#9999ba]"}>{dirty ? "Cambios sin guardar" : design.id ? "Guardado localmente" : "Borrador nuevo"}</span>
+      <span className={dirty ? "text-amber-300" : "text-[#9999ba]"}>{dirty ? "Cambios sin guardar" : saved.some(item => item.id === design.id) ? (storageMode === "cloud" ? "Guardado en D1" : "Guardado localmente") : "Sin guardar en este almacenamiento"}</span>
     </div>
     {notice && <p role="status" className="border border-[#00C2FF]/30 bg-[#00C2FF]/5 rounded-lg p-3 text-xs text-[#b9eaff]">{notice}</p>}
     <div className="grid lg:grid-cols-[minmax(260px,1fr)_minmax(0,1.55fr)] gap-5 items-start">
@@ -259,5 +291,5 @@ export default function CreativeStudio({ active, campaigns = [], initialBrief, p
           </div>
         </div>
       )}
-    </section>;
+    </fieldset></section>;
 }

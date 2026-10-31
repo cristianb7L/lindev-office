@@ -41,9 +41,7 @@ import {
 
 import { apiGetContents } from "@/lib/api-marketing-storage";
 import { apiGetCreativeDesigns } from "@/lib/api-creative-storage";
-import { getContents } from "@/lib/storage-provider";
-import { getCreativeDesigns } from "@/lib/creative-engine/storage";
-import { approvedContentOptions, mergeById } from "@/lib/autopublish-catalogue";
+import { approvedContentOptions } from "@/lib/autopublish-catalogue";
 import type { ContentItem } from "@/lib/marketing-storage";
 import type { CreativeDesignRecord } from "@/lib/creative-engine/types";
 import { renderPublishJpegs } from "@/lib/creative-engine/exporter";
@@ -125,13 +123,10 @@ export default function AutoPublishView() {
     try {
       await Promise.all([loadConnections(), loadJobs(), loadSchedule()]);
       const status = await autoPublishStatus(); setEnabled(status.enabled);
-      // Fusión mode-aware: contenidos/diseños del almacenamiento local del
-      // navegador Y de D1 alimentan el mismo selector (gana el más reciente).
-      const [storedContents, cloudContents, , cloudDesigns] = await Promise.all([
-        getContents(), apiGetContents(), Promise.resolve(getCreativeDesigns()), apiGetCreativeDesigns(),
-      ]);
-      setContents(approvedContentOptions(mergeById(storedContents, cloudContents)));
-      setDesigns(mergeById(getCreativeDesigns(), cloudDesigns));
+      // Jobs run in D1: local copies must be explicitly synchronized in Creative Engine.
+      const [cloudContents, cloudDesigns] = await Promise.all([apiGetContents(), apiGetCreativeDesigns()]);
+      setContents(approvedContentOptions(cloudContents));
+      setDesigns(cloudDesigns);
       const pendingTicket = new URL(window.location.href).searchParams.get("meta_ticket");
       if (pendingTicket) { setTicket(pendingTicket); setPages((await pendingMetaAccounts(pendingTicket)).pages); }
     } catch (err) {
@@ -869,6 +864,7 @@ export default function AutoPublishView() {
             <form onSubmit={handleCreateJob} className="space-y-4 text-xs">
               <div>
                 <label className="block text-[#a5a5cf] mb-1">Contenido aprobado en Marketing Studio (D1)</label>
+                <p className="mb-2 text-xs text-[#a5a5cf]">Si tu pieza solo existe en este navegador, usa «Sincronizar copia local con D1» en Creative Engine antes de seleccionarla.</p>
                 <select className="w-full bg-[#101026] text-white p-2" value={selectedContentId} onChange={e => {
                   setSelectedContentId(e.target.value); const c = contents.find(c => c.id === e.target.value);
                   if (c) setNewJob({ ...newJob, caption: c.caption, contentType: c.format === "carrusel" ? "carousel" : c.format as AutoPublishContentType, scheduledAt: c.scheduledDate });
