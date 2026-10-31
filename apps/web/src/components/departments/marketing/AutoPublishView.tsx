@@ -41,6 +41,9 @@ import {
 
 import { apiGetContents } from "@/lib/api-marketing-storage";
 import { apiGetCreativeDesigns } from "@/lib/api-creative-storage";
+import { getContents } from "@/lib/storage-provider";
+import { getCreativeDesigns } from "@/lib/creative-engine/storage";
+import { approvedContentOptions, mergeById } from "@/lib/autopublish-catalogue";
 import type { ContentItem } from "@/lib/marketing-storage";
 import type { CreativeDesignRecord } from "@/lib/creative-engine/types";
 import { renderPublishJpegs } from "@/lib/creative-engine/exporter";
@@ -122,8 +125,13 @@ export default function AutoPublishView() {
     try {
       await Promise.all([loadConnections(), loadJobs(), loadSchedule()]);
       const status = await autoPublishStatus(); setEnabled(status.enabled);
-      const [cloudContents, cloudDesigns] = await Promise.all([apiGetContents(), apiGetCreativeDesigns()]);
-      setContents(cloudContents.filter(c => c.status === "Aprobado")); setDesigns(cloudDesigns);
+      // Fusión mode-aware: contenidos/diseños del almacenamiento local del
+      // navegador Y de D1 alimentan el mismo selector (gana el más reciente).
+      const [storedContents, cloudContents, , cloudDesigns] = await Promise.all([
+        getContents(), apiGetContents(), Promise.resolve(getCreativeDesigns()), apiGetCreativeDesigns(),
+      ]);
+      setContents(approvedContentOptions(mergeById(storedContents, cloudContents)));
+      setDesigns(mergeById(getCreativeDesigns(), cloudDesigns));
       const pendingTicket = new URL(window.location.href).searchParams.get("meta_ticket");
       if (pendingTicket) { setTicket(pendingTicket); setPages((await pendingMetaAccounts(pendingTicket)).pages); }
     } catch (err) {
@@ -230,7 +238,7 @@ export default function AutoPublishView() {
       const content = contents.find(c => c.id === selectedContentId);
       const design = content ? designs.find(d => d.id === content.designId) : undefined;
       if (content && !design) throw new Error("El contenido necesita un diseño de Creative Engine guardado en D1.");
-      if (design && design.status !== "Aprobado") throw new Error("Aprueba el diseño en Creative Engine antes de programar.");
+      if (design && design.status !== "Aprobado") throw new Error(`El contenido está aprobado, pero su diseño vinculado está «${design.status}»; apruébalo en Creative Studio antes de programar.`);
       const blobs = design ? await renderPublishJpegs(design) : files;
       if (!blobs.length) throw new Error("Selecciona contenido aprobado o adjunta JPEG reales.");
       const mediaIds: string[] = [];
