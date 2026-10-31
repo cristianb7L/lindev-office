@@ -263,14 +263,15 @@ export async function fetchMetaPermissions(accessToken: string): Promise<string[
   return (data.data ?? []).filter((p: any) => p.status === "granted").map((p: any) => p.permission);
 }
 export interface MetaPage { id: string; name: string; access_token?: string; tasks?: string[]; instagram_business_account?: { id: string; account_type?: string } }
-const ACCOUNTS_FULL_FIELDS = "id,name,access_token,tasks,instagram_business_account{id,account_type}";
+// Flat field only: SUAT tokens reject nested subfield syntax (Graph code 100).
+const ACCOUNTS_FULL_FIELDS = "id,name,access_token,tasks,instagram_business_account";
 export async function fetchMetaAccounts({ accessToken }: { accessToken: string }) {
   const pages: MetaPage[] = [];
   try {
     // Full field set on the canonical route first. Only a Graph code 100
     // (invalid parameter) triggers an all-GET probe ladder that finds the
     // route/field combination this SUAT actually supports.
-    let route: { path: string; fields: string } = { path: "me/accounts", fields: ACCOUNTS_FULL_FIELDS };
+    let route: { path: string; fields: string; igLinkRejected: boolean } = { path: "me/accounts", fields: ACCOUNTS_FULL_FIELDS, igLinkRejected: false };
     let after: string | undefined;
     for (let pageNumber = 1; pageNumber <= 25; pageNumber++) {
       const params = new URLSearchParams({ fields: route.fields, limit: "100", ...(after ? { after } : {}) });
@@ -289,24 +290,26 @@ export async function fetchMetaAccounts({ accessToken }: { accessToken: string }
       if (cursor) { after = cursor; continue; }
       const link = typeof data.paging?.next === "string" ? data.paging.next : undefined;
       if (link) { after = validatedPagingAfter(link); continue; }
-      return { ok: true as const, pages };
+      // Non-blocking: account_type is confirmed per Instagram node afterwards.
+      await probeInstagramAccountTypes(pages, accessToken);
+      return { ok: true as const, pages, igLinkRejected: route.igLinkRejected };
     }
     throw new Error("demasiadas páginas");
   } catch (error) {
     const failureCode = (error as { code?: unknown })?.code;
     logMetaDiagnostics({ stage: "accounts", detail: `query_failed|pages:${pages.length}` + (typeof failureCode === "number" ? `|graph_code:${failureCode}` : "") });
-    return { ok: false as const, error: "No se pudieron consultar todas las páginas autorizadas." };
+    return { ok: false as const, error: "No se pudieron consultar todas las páginas autorizadas.", igLinkRejected: false };
   }
 }
-/** Field names only (never data) are safe to log. */
-const ACCOUNTS_OPTIONAL_FIELDS = ["tasks", "access_token", "instagram_business_account{id,account_type}"];
+/** Field names only (never data) are safe to log; account_type comes from the Instagram node separately. */
+const ACCOUNTS_OPTIONAL_FIELDS = ["tasks", "access_token", "instagram_business_account"];
 /**
  * One-off probe ladder after a Graph 100 on the full request, per the
  * documented SUAT constraint: system-user tokens may reject unsupported
  * fields on /me/accounts and use /me/assigned_pages for designated assets.
  * Every probe is a read-only GET; pagination and permissions are untouched.
  */
-async function resolveAccountsRoute(accessToken: string): Promise<{ path: string; fields: string }> {
+async function resolveAccountsRoute(accessToken: string): Promise<{ path: string; fields: string; igLinkRejected: boolean }> {
   try {
     const me = await graph("me?metadata=1", accessToken, undefined, false, "accounts_node_type");
     logMetaDiagnostics({ stage: "accounts_node_type", detail: `type:${me?.metadata?.type ?? "unknown"}` });
@@ -326,6 +329,7 @@ async function resolveAccountsRoute(accessToken: string): Promise<{ path: string
   }
   if (!path) throw new Error("ninguna ruta de activos compatible");
   let fields = "id,name";
+  let igLinkRejected = false;
   for (const field of ACCOUNTS_OPTIONAL_FIELDS) {
     const candidate = `${fields},${field}`;
     try {
@@ -334,9 +338,28 @@ async function resolveAccountsRoute(accessToken: string): Promise<{ path: string
       logMetaDiagnostics({ stage: "accounts_field_probe", detail: `accepted:${field}` });
     } catch {
       logMetaDiagnostics({ stage: "accounts_field_probe", detail: `rejected:${field}` });
+      if (field === "instagram_business_account") igLinkRejected = true;
     }
   }
-  return { path, fields };
+  return { path, fields, igLinkRejected };
+}
+/**
+ * account_type is confirmed per Instagram node with a separate read-only GET
+ * (SUAT tokens reject nested subfield syntax). Failure never blocks the page
+ * from being discovered or linked: it only leaves account_type unset.
+ */
+async function probeInstagramAccountTypes(pages: MetaPage[], accessToken: string): Promise<void> {
+  let ok = 0, rejected = 0;
+  for (const page of pages) {
+    const igId = page.instagram_business_account?.id;
+    if (!igId || page.instagram_business_account!.account_type) continue;
+    try {
+      const data = await graph(`${igId}?fields=account_type`, page.access_token ?? accessToken, undefined, false, "ig_account_type_probe");
+      if (typeof data?.account_type === "string" && data.account_type) { page.instagram_business_account!.account_type = data.account_type; ok++; }
+      else rejected++;
+    } catch { rejected++; }
+  }
+  if (ok + rejected) logMetaDiagnostics({ stage: "ig_account_type_probe", detail: `ok:${ok}|rejected:${rejected}` });
 }
 /**
  * paging.next is never fetched directly: only its `after` cursor is extracted,

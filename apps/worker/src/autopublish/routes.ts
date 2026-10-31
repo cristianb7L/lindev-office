@@ -100,12 +100,20 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
       if (!accounts.ok) { logMetaDiagnostics({ stage: "accounts", detail: "request_failed" }); return json(400, { ok: false, error: accounts.error }); }
       // SUAT pages may arrive without their own access token: the delegated
       // system user token acts on designated assets directly.
-      const pages = accounts.pages.filter(p => (p.access_token || exchanged.systemUser === true) && (!p.tasks || p.tasks.some(t => ["CREATE_CONTENT", "MANAGE", "PROFILE_PLUS_FULL_CONTROL", "PROFILE_PLUS_CREATE_CONTENT"].includes(t))) && (claims.platform === "facebook" || p.instagram_business_account));
+      let linked = 0, unlinked = 0, linkRejected = 0, noPublish = 0;
+      const pages = accounts.pages.filter(p => {
+        const publishable = (p.access_token || exchanged.systemUser === true) && (!p.tasks || p.tasks.some(t => ["CREATE_CONTENT", "MANAGE", "PROFILE_PLUS_FULL_CONTROL", "PROFILE_PLUS_CREATE_CONTENT"].includes(t)));
+        if (!publishable) { noPublish++; return false; }
+        if (p.instagram_business_account?.id) { linked++; return true; }
+        if (accounts.igLinkRejected) { linkRejected++; return false; }
+        unlinked++;
+        return claims.platform === "facebook";
+      });
+      logMetaDiagnostics({ stage: "accounts", detail: `classification|linked:${linked}|unlinked:${unlinked}|link_rejected:${linkRejected}|no_publish:${noPublish}|eligible:${pages.length}` });
       if (!pages.length) {
         logMetaDiagnostics({ stage: "accounts", detail: `no_eligible_pages|total:${accounts.pages.length}` });
-        fail("No hay páginas con permisos de publicación y cuenta profesional vinculada");
+        fail(`No hay página apta: vinculadas a Instagram profesional ${linked}, sin Instagram ${unlinked}, vínculo rechazado por Meta ${linkRejected}, sin permiso de publicación ${noPublish}`);
       }
-      logMetaDiagnostics({ stage: "accounts", detail: `ok|eligible:${pages.length}` });
       const ticket = crypto.randomUUID();
       // SUAT tokens never expire; user tokens keep the long-lived expiry.
       const expiresAt = exchanged.systemUser === true || !exchanged.expiresIn ? undefined : Date.now() + exchanged.expiresIn * 1000;

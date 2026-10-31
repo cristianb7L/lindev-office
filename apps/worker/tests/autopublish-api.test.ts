@@ -334,6 +334,118 @@ test("SUAT: /me/accounts unsupported entirely resolves to /me/assigned_pages for
   assert.ok(!lines.join(" ").includes("assigned-1") && !lines.join(" ").includes("ig-as"), "no asset ids leaked");
 });
 
+test("SUAT: flat instagram_business_account accepted first try; account_type probed on the IG node separately", async () => {
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  let firstFields = "", probeCalls = 0;
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/me/accounts")) {
+      if (!firstFields) firstFields = url.searchParams.get("fields") ?? "";
+      return Response.json({ data: [{ id: "p-ig", name: "Con IG", access_token: "pt", tasks: ["CREATE_CONTENT"], instagram_business_account: { id: "ig-node" } }] });
+    }
+    if (url.pathname.endsWith("/ig-node") && url.searchParams.has("fields")) { probeCalls++; return Response.json({ account_type: "PROFESIONAL" }); }
+    throw new Error(`Unexpected network ${url.pathname}`);
+  };
+  try {
+    const result = await fetchMetaAccounts({ accessToken: "suat-token" });
+    assert.equal(result.ok, true);
+    assert.equal(result.igLinkRejected, false);
+    assert.equal(result.pages[0]?.instagram_business_account?.account_type, "PROFESIONAL", "account_type confirmed on the IG node");
+    assert.ok(firstFields.includes("instagram_business_account") && !firstFields.includes("{"), "flat field, no nested subfield syntax");
+    assert.equal(probeCalls, 1, "account_type read from the Instagram node, not the accounts query");
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  assert.ok(diags.some(d => d.stage === "ig_account_type_probe" && d.detail === "ok:1|rejected:0"));
+  assert.ok(diags.every(d => d.stage !== "accounts_probe"), "no ladder on the accepted flat field set");
+  assert.ok(!lines.join(" ").includes("pt") && !lines.join(" ").includes("ig-node"), "no token or asset ids in diagnostics");
+});
+
+test("SUAT: IG account_type probe failure never blocks page discovery or linking", async () => {
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/me/accounts")) return Response.json({ data: [{ id: "p-ig", name: "Con IG", access_token: "pt", tasks: ["CREATE_CONTENT"], instagram_business_account: { id: "ig-node" } }] });
+    if (url.pathname.endsWith("/ig-node") && url.searchParams.has("fields")) return Response.json({ error: { code: 100, error_subcode: 2102006 } }, { status: 400 });
+    throw new Error(`Unexpected network ${url.pathname}`);
+  };
+  try {
+    const result = await fetchMetaAccounts({ accessToken: "suat-token" });
+    assert.equal(result.ok, true, "page still discovered with the IG link");
+    assert.equal(result.pages[0]?.instagram_business_account?.account_type, undefined);
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  assert.ok(diags.some(d => d.stage === "ig_account_type_probe" && d.detail === "ok:0|rejected:1"));
+});
+
+test("SUAT callback (instagram): linked page classified, connection completable with delegated account_type", async () => {
+  const { call, st, env } = await api();
+  const start = await call("/connections", { platform: "instagram" });
+  const { state } = await start.json() as any;
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/oauth/access_token")) return Response.json({ access_token: "synthetic-suat-token-2" });
+    if (url.pathname.endsWith("/me") && url.searchParams.get("fields") === "client_business_id") return Response.json({ client_business_id: "biz-2", id: "su" });
+    if (url.pathname.endsWith("/me/permissions")) return Response.json({ error: { code: 190 } }, { status: 400 });
+    if (url.pathname.endsWith("/debug_token")) return Response.json({ data: { is_valid: true, app_id: "123", scopes: requiredScopes("instagram") } });
+    if (url.pathname.endsWith("/me/accounts")) return Response.json({ data: [{ id: "ig-page", name: "Página IG", access_token: "pt", tasks: ["CREATE_CONTENT"], instagram_business_account: { id: "ig-node-2" } }] });
+    if (url.pathname.endsWith("/ig-node-2") && url.searchParams.has("fields")) return Response.json({ account_type: "PROFESIONAL" });
+    throw new Error(`Unexpected network ${url.pathname}`);
+  };
+  try {
+    const callback = await call(`/connections/callback?state=${state}&code=synthetic`);
+    assert.equal(callback.status, 303, await callback.clone().text());
+    const ticket = new URL(callback.headers.get("location")!, origin).searchParams.get("meta_ticket");
+    const pending = await call(`/connections/pending?ticket=${ticket}`);
+    assert.ok((await pending.text()).includes("ig-page"), "page with linked IG account is listed");
+    const complete = await call("/connections/complete", { ticket, pageId: "ig-page" });
+    assert.equal(complete.status, 200, await complete.clone().text());
+    const connection = (await jobs.getMetaConnection(st, "instagram_ig-page", "instagram"))!.record;
+    assert.equal(connection.instagramAccountId, "ig-node-2");
+    assert.equal(connection.accountType, "PROFESIONAL");
+    assert.equal(connection.tokenSystemUser, true);
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  assert.ok(diags.some(d => d.stage === "accounts" && d.detail === `classification|linked:1|unlinked:0|link_rejected:0|no_publish:0|eligible:1`), "explicit linked classification");
+});
+
+test("SUAT callback (instagram): IG link query rejected by Meta is reported with the page never silently dropped", async () => {
+  const { call } = await api();
+  const start = await call("/connections", { platform: "instagram" });
+  const { state } = await start.json() as any;
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  let ladderProbes = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/oauth/access_token")) return Response.json({ access_token: "synthetic-suat-token-3" });
+    if (url.pathname.endsWith("/me") && url.searchParams.get("fields") === "client_business_id") return Response.json({ client_business_id: "biz-3", id: "su" });
+    if (url.pathname.endsWith("/me/permissions")) return Response.json({ error: { code: 190 } }, { status: 400 });
+    if (url.pathname.endsWith("/debug_token")) return Response.json({ data: { is_valid: true, app_id: "123", scopes: requiredScopes("instagram") } });
+    if (url.pathname.endsWith("/me/accounts")) {
+      const fields = url.searchParams.get("fields") ?? "";
+      if (fields === "id,name") return Response.json({ data: [] });
+      if (fields.includes("instagram_business_account")) { ladderProbes++; return Response.json({ error: { code: 100, error_subcode: 2102006 } }, { status: 400 }); }
+      ladderProbes++;
+      return Response.json({ data: [{ id: "p-fb", name: "Solo FB", access_token: "pt", tasks: ["CREATE_CONTENT"] }] });
+    }
+    throw new Error(`Unexpected network ${url.pathname}`);
+  };
+  try {
+    const callback = await call(`/connections/callback?state=${state}&code=synthetic`);
+    assert.equal(callback.status, 400);
+    const body = await callback.json() as any;
+    assert.ok(body.error.includes("vínculo rechazado por Meta 1"), "explicit rejection cause, no silent drop");
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  assert.ok(diags.some(d => d.stage === "accounts_field_probe" && d.detail === "rejected:instagram_business_account"), "flat link field rejected by Meta");
+  assert.ok(diags.some(d => d.stage === "accounts" && d.detail === `classification|linked:0|unlinked:0|link_rejected:1|no_publish:0|eligible:0`));
+  assert.ok(diags.some(d => d.stage === "accounts" && d.detail === "no_eligible_pages|total:1"), "page counted, not vanished");
+});
+
 test("me/accounts cursors.after pagination remains untouched (no ladder without code 100)", async () => {
   const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
   console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };

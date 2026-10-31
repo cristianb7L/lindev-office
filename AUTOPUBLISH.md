@@ -82,7 +82,16 @@ Permisos requeridos (deben estar en la configuración de login o solicitarse por
 
 No mezclar estos scopes con `instagram_business_*` del flujo diferente de
 Instagram Login. El usuario debe tener acceso para crear contenido en la página.
-Las cuentas/páginas elegibles se consultan con paginación. Los permisos denegados
+Las cuentas/páginas elegibles se consultan con paginación: `me/accounts`
+(con `me/assigned_pages` como ruta de reserva para SUAT) con los campos planos
+`id,name,access_token,tasks,instagram_business_account` — **sin campos anidados**
+(los tokens SUAT rechazan la sintaxis `instagram_business_account{...}` con
+Graph code 100) — y `account_type` se confirma después sobre el nodo de
+Instagram con una consulta GET independiente que jamás bloquea el
+descubrimiento de la página. `paging.next` solo aporta el cursor `after`
+validado (host `graph.facebook.com`, sin credenciales). Cada página se clasifica
+explícitamente: vinculada a Instagram profesional, sin Instagram, vínculo
+rechazado por Meta, o sin permiso de publicación. Los permisos denegados
 bloquean la conexión. El modo de la app, roles, revisión de permisos, acceso
 avanzado y eventual verificación empresarial deben comprobarse en el panel de
 Meta para las cuentas concretas; los mocks no validan esos requisitos.
