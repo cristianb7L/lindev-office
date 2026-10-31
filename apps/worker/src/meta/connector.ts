@@ -15,7 +15,7 @@ export interface MetaPublishConfig {
 export interface PublishProgress { children?: string[]; containerId?: string; photoIds?: string[]; publishStarted?: boolean }
 export interface MetaPublishResult {
   ok: boolean; platform: Platform; contentType: ContentType; metaPostId?: string;
-  error?: string; errorCode?: number; needsRetry: boolean; uncertain?: boolean; waiting?: boolean;
+  error?: string; errorCode?: number; errorSubcode?: number; errorType?: string; httpStatus?: number; errorStage?: string; transport?: boolean; needsRetry: boolean; uncertain?: boolean; waiting?: boolean;
 }
 export const requiredScopes = (platform: Platform): string[] => platform === "instagram"
   ? ["instagram_basic", "instagram_content_publish", "pages_show_list", "pages_read_engagement"]
@@ -139,7 +139,7 @@ export function buildMetaAuthorizeUrl({
 export { encryptToken, decryptToken };
 
 class GraphFailure extends Error {
-  constructor(public code: number | undefined, public transient: boolean, public uncertain: boolean) {
+  constructor(public code: number | undefined, public transient: boolean, public uncertain: boolean, public httpStatus?: number, public subcode?: number, public type?: string, public stage = "publish") {
     super(`Meta rechazó la operación${code ? ` (código ${code})` : ""}. Revisar permisos, token y formato.`);
   }
 }
@@ -152,16 +152,17 @@ async function graph(path: string, token: string, body?: Record<string, unknown>
     headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (!response) { logMetaDiagnostics({ stage, detail: `unresolved_after_retry|commit:${commit ? 1 : 0}` }); throw new GraphFailure(undefined, !commit, commit); }
-  try { data = await response.json(); } catch { throw new GraphFailure(undefined, !commit, commit); }
+  if (!response) { logMetaDiagnostics({ stage, detail: `unresolved_after_retry|commit:${commit ? 1 : 0}` }); throw new GraphFailure(undefined, !commit, commit, undefined, undefined, undefined, stage); }
+  try { data = await response.json(); } catch { throw new GraphFailure(undefined, !commit, commit, response.status, undefined, undefined, stage); }
   if (!response.ok || data.error) {
     const code = data.error?.code;
+    const type = typeof data.error?.type === "string" ? data.error.type : undefined;
     // Only numeric identifiers from the Meta error object reach diagnostics.
     const subcode = typeof data.error?.error_subcode === "number" ? data.error.error_subcode : undefined;
     const transient = response.status === 429 || response.status >= 500 || data.error?.is_transient === true || [1, 2, 4, 17, 32, 613].includes(code);
     logMetaDiagnostics({ stage, detail: "meta_rejected", httpStatus: response.status, metaErrorCode: code, metaErrorSubcode: subcode });
     // A 5xx/transport failure after submitting a publish may have committed remotely.
-    throw new GraphFailure(code, transient && !(commit && response.status >= 500), commit && response.status >= 500);
+    throw new GraphFailure(code, transient && !(commit && response.status >= 500), commit && response.status >= 500, response.status, subcode, type, stage);
   }
   return data;
 }
@@ -470,7 +471,9 @@ export async function publishToMeta({ config, contentType, caption, mediaUrls = 
     return { ...base, ok: true, metaPostId: idOf(post), needsRetry: false };
   } catch (error) {
     const graphError = error instanceof GraphFailure ? error : null;
+    const transport = !(error instanceof GraphFailure);
     return { ...base, ok: false, error: graphError?.message ?? (committing ? "Resultado incierto; revisar Meta." : "No se pudo preparar el contenido; revisar conexión y formato."), errorCode: graphError?.code,
+      errorSubcode: graphError?.subcode, errorType: graphError?.type, httpStatus: graphError?.httpStatus, errorStage: graphError?.stage, transport,
       needsRetry: !committing && !!graphError?.transient, uncertain: committing || graphError?.uncertain };
   }
 }

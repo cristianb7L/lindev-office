@@ -68,7 +68,7 @@ export async function runAutoPublish(env: AutoPublishEnv, now = Date.now(), only
         const reconnectable = [190, 10, 200].includes(result.errorCode ?? 0) && retries < job.maxRetries;
         await finish({ status: retryable ? "pending" : "failed", retryCount: retries, pollCount: polls,
           retryable: retryable || reconnectable, nextAttemptAt: retryable ? new Date(now + (result.waiting ? 5 : Math.min(60, 5 * 2 ** (retries - 1))) * 60_000).toISOString() : undefined,
-          errorMessage: result.waiting ? "Instagram está procesando el archivo" : result.error });
+          errorMessage: result.waiting ? "Instagram está procesando el archivo" : `${result.error ?? "Meta rechazó la operación"}${result.errorStage ? ` [etapa:${result.errorStage}]` : ""}${typeof result.httpStatus === "number" ? ` [http:${result.httpStatus}]` : ""}${typeof result.errorCode === "number" ? ` [code:${result.errorCode}]` : ""}${typeof result.errorSubcode === "number" ? ` [subcode:${result.errorSubcode}]` : ""}${result.errorType ? ` [type:${result.errorType}]` : ""}${result.transport ? " [transporte]" : ""}` });
       }
     } catch {
       // Includes D1 failure after Meta success. Preserve claim; never blindly resend.
