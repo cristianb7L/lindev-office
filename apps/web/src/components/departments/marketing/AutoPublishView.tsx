@@ -574,7 +574,7 @@ export default function AutoPublishView() {
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
               <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-[#252552] bg-[#0E0E22] p-6 shadow-2xl space-y-5">
                 <div className="flex items-center justify-between border-b border-[#252552] pb-3">
-                  <h3 className="text-base font-medium text-white">Conectar {connectPlatform}</h3>
+                  <h3 className="text-base font-medium text-white">Conectar {connectPlatform === "instagram" ? "Instagram" : "Facebook"}</h3>
                   <button
                     onClick={() => setShowConnectModal(false)}
                     className="text-[#a5a5cf] hover:text-white text-xs"
@@ -584,6 +584,30 @@ export default function AutoPublishView() {
                 </div>
                 <form onSubmit={handleConnect} className="space-y-4 text-xs">
                   <p>Autoriza los permisos en Meta y selecciona la página que deseas conectar. La aplicación y el callback se configuran en el servidor.</p>
+                  <div className="space-y-2">
+                    <span className="text-[10px] uppercase tracking-wider text-[#71719c]">Plataforma</span>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(["instagram", "facebook"] as const).map((p) => {
+                        const active = connectPlatform === p;
+                        return (
+                          <button
+                            type="button"
+                            key={p}
+                            onClick={() => setConnectPlatform(p)}
+                            className={`flex items-center justify-center gap-2 py-2.5 rounded-lg border text-xs font-medium transition-all ${active ? "border-[#7B2FFF]/60 bg-[#7B2FFF]/15 text-white" : "border-[#252552] text-[#a5a5cf] hover:text-white"}`}
+                          >
+                            {p === "instagram" ? <Instagram className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
+                            <span>{p === "instagram" ? "Instagram" : "Facebook"}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[10px] text-[#71719c]">
+                      {connectPlatform === "instagram"
+                        ? "Página autorizada con su cuenta profesional de Instagram vinculada."
+                        : "Página de Facebook autorizada; publicación en el feed de la página."}
+                    </p>
+                  </div>
                   <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#252552]">
                     <button
                       type="button"
