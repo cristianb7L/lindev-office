@@ -486,3 +486,119 @@ test("storage-provider: cloud mode guarda campaña con datos del usuario y propa
 
   sp.setStorageMode("local");
 });
+
+// ── Prueba 15: el modo Cloud persiste tras recargar la página ──
+// readStorageMode lee de localStorage al inicializar el módulo.
+// setStorageMode guarda en localStorage. Tras una "recarga" (re-carga del módulo),
+// getStorageMode debe devolver el modo previamente guardado.
+
+test("storage-provider: modo Cloud persiste en localStorage y se lee tras recarga", async () => {
+  const { sp: sp1 } = await loadStorageProvider();
+  sp1.setStorageMode("cloud");
+  assert.equal(localStorage.getItem("lindev_storage_mode"), "cloud", "el modo cloud se guarda en localStorage");
+
+  const mod = require.resolve("../src/lib/storage-provider.ts");
+  delete require.cache[mod];
+  const mod2 = require.resolve("../src/lib/api-client.ts");
+  delete require.cache[mod2];
+  const sp2 = await import("../src/lib/storage-provider.ts");
+
+  assert.equal(sp2.getStorageMode(), "cloud", "tras recarga el modo sigue siendo cloud (leído de localStorage)");
+
+  sp2.setStorageMode("local");
+});
+
+// ── Prueba 16: guardar dos campañas en Cloud y recuperarlas tras recarga ──
+// Simula el flujo real del usuario: guardar campaña A y B, recargar la página,
+// y que Marketing Studio las muestre desde D1 (no localStorage vacío).
+
+test("storage-provider: guardar dos campañas en cloud y recuperarlas tras recarga", async () => {
+  const campaignRecords: Record<string, unknown>[] = [];
+
+  // Cargar módulo en modo cloud (simula página recién cargada con modo persistido)
+  const { sp, ac } = await loadStorageProvider();
+  sp.setStorageMode("cloud");
+
+  (ac.apiClient as any).listCampaigns = async () => campaignRecords.map((r) => r.record);
+  (ac.apiClient as any).createCampaign = async (input: any) => {
+    assert.ok(input.id, "el backend requiere id");
+    assert.ok(typeof input.createdAt === "number", "el backend requiere createdAt");
+    assert.ok(typeof input.updatedAt === "number", "el backend requiere updatedAt");
+    const id = input.id || `camp_${Date.now()}`;
+    const record = { ...input, id, source: "cloud" };
+    campaignRecords.push({ record, source: "cloud" });
+    return { id, source: "cloud" };
+  };
+  (ac.apiClient as any).updateCampaign = async (id: string, input: any) => {
+    const idx = campaignRecords.findIndex((r: any) => r.record.id === id);
+    if (idx === -1) {
+      // Si no existe, crear (como hace marketing-storage en modo local)
+      const record = { ...input, id, source: "cloud" };
+      campaignRecords.push({ record, source: "cloud" });
+      return;
+    }
+    campaignRecords[idx] = { record: { ...campaignRecords[idx].record, ...input, source: "cloud" }, source: "cloud" };
+  };
+  (ac.apiClient as any).getCampaign = async (id: string) => {
+    const entry = campaignRecords.find((r: any) => r.record.id === id);
+    if (!entry) throw new Error("not found");
+    return { record: entry.record, source: entry.source };
+  };
+  (ac.apiClient as any).deleteCampaign = async (id: string) => {
+    const idx = campaignRecords.findIndex((r: any) => r.record.id === id);
+    if (idx === -1) throw new Error("not found");
+    campaignRecords.splice(idx, 1);
+  };
+
+  // Guardar dos campañas (como las "Test" que ya están en D1)
+  await sp.saveCampaign({
+    name: "Test",
+    objective: "test",
+    targetAudience: "test",
+    startDate: "2026-10-31",
+    endDate: "2026-11-02",
+    status: "Planificada",
+    id: "camp-test-1",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  await sp.saveCampaign({
+    name: "Test",
+    objective: "test",
+    targetAudience: "test",
+    startDate: "2026-10-31",
+    endDate: "2026-11-02",
+    status: "Planificada",
+    id: "camp-test-2",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+
+  const before = await sp.getCampaigns();
+  assert.equal(before.length, 2, "hay 2 campañas tras guardar");
+
+  // Simular recarga de página: re-cargar módulos
+  const mod = require.resolve("../src/lib/storage-provider.ts");
+  delete require.cache[mod];
+  const mod2 = require.resolve("../src/lib/api-client.ts");
+  delete require.cache[mod2];
+  const spReloaded = await import("../src/lib/storage-provider.ts");
+
+  assert.equal(spReloaded.getStorageMode(), "cloud", "el modo cloud persiste tras recarga");
+
+  const acReloaded = await import("../src/lib/api-client.ts");
+  (acReloaded.apiClient as any).listCampaigns = async () => campaignRecords.map((r) => r.record);
+  (acReloaded.apiClient as any).getCampaign = async (id: string) => {
+    const entry = campaignRecords.find((r: any) => r.record.id === id);
+    if (!entry) throw new Error("not found");
+    return { record: entry.record, source: entry.source };
+  };
+
+  // Recuperar tras recarga: debe devolver las 2 campañas de D1
+  const after = await spReloaded.getCampaigns();
+  assert.equal(after.length, 2, "tras recarga hay 2 campañas recuperadas de D1");
+  assert.equal(after[0].name, "Test", "primera campaña es Test");
+  assert.equal(after[1].name, "Test", "segunda campaña es Test");
+
+  spReloaded.setStorageMode("local");
+});

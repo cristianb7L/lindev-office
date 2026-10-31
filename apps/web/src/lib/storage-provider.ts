@@ -11,7 +11,18 @@ import type {
 import { sanitizeNoHashtags, createDefaultSlides } from "@/lib/marketing-storage";
 import { apiClient, type StorageMode } from "@/lib/api-client";
 
-let storageMode: StorageMode = "local";
+const STORAGE_MODE_KEY = "lindev_storage_mode";
+
+function readStorageMode(): StorageMode {
+  if (typeof window === "undefined") return "local";
+  try {
+    const raw = localStorage.getItem(STORAGE_MODE_KEY);
+    if (raw === "local" || raw === "cloud") return raw;
+  } catch { /* ignore */ }
+  return "local";
+}
+
+let storageMode: StorageMode = readStorageMode();
 
 export function getStorageMode(): StorageMode {
   return storageMode;
@@ -20,6 +31,9 @@ export function getStorageMode(): StorageMode {
 export function setStorageMode(mode: StorageMode) {
   storageMode = mode;
   apiClient.setMode(mode);
+  if (typeof window !== "undefined") {
+    try { localStorage.setItem(STORAGE_MODE_KEY, mode); } catch { /* ignore */ }
+  }
 }
 
 function toCampaign(record: Record<string, unknown>): Campaign {
