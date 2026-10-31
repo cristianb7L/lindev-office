@@ -5,7 +5,13 @@ import { readFileSync } from "fs";
 
 const withPWA = withPWAInit({
   dest: "public",
-  disable: process.env.NODE_ENV === "development",
+  // Retiro del Service Worker (2026-10-31): el precache de workbox guardaba el
+  // HTML y los chunks con hash de un build; tras cada deploy Safari/iOS podía
+  // quedar con un SW activo desactualizado y recusros estáticos inválidos,
+  // produciendo el «Application error» al cargar. public/sw.js se reemplazó por
+  // un script que se desregistra a sí mismo y limpia los caches de un navegador
+  // que aún tenga el SW anterior registrado.
+  disable: true,
   navigateFallbackDenylist: [/^\/preview-static/, /^\/preview-app/],
   extendDefaultRuntimeCaching: true,
   workboxOptions: {

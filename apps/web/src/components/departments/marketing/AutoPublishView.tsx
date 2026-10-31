@@ -39,8 +39,9 @@ import {
   publishNow, autoPublishStatus, pendingMetaAccounts, completeMetaConnection, uploadPublishJpeg, getJobEvents, resolvePublishJob,
 } from "@/lib/autopublish-storage";
 
-import { apiGetContents } from "@/lib/api-marketing-storage";
+import { apiGetContents, apiRescheduleContent } from "@/lib/api-marketing-storage";
 import { apiGetCreativeDesigns } from "@/lib/api-creative-storage";
+import { assessScheduledDate, formatSpanishDate, formatLabel, linkConflicts } from "@/lib/autopublish-scheduling";
 import { approvedContentOptions } from "@/lib/autopublish-catalogue";
 import type { ContentItem } from "@/lib/marketing-storage";
 import type { CreativeDesignRecord } from "@/lib/creative-engine/types";
@@ -234,15 +235,29 @@ export default function AutoPublishView() {
       const design = content ? designs.find(d => d.id === content.designId) : undefined;
       if (content && !design) throw new Error("El contenido necesita un diseño de Creative Engine guardado en D1.");
       if (design && design.status !== "Aprobado") throw new Error(`El contenido está aprobado, pero su diseño vinculado está «${design.status}»; apruébalo en Creative Studio antes de programar.`);
+      // Pre-validación con las mismas reglas del Worker; ninguna validación del
+      // servidor se desactiva. Solo se reproduce antes de subir JPEGs.
+      const assess = assessScheduledDate(newJob.scheduledAt, newJob.contentType, schedule);
+      if (!assess.submittable || assess.allowsFormat === false) {
+        throw new Error(assess.conflicts.join(" ") || "La fecha no cumple las reglas de AutoPublish.");
+      }
+      // Si la fecha elegida difiere de la fecha del contenido en D1, se
+      // reprograma el MISMO registro (id/designId intactos) antes de crear el
+      // trabajo; el servidor exige esta coincidencia.
+      let contentState = content;
+      if (content && content.scheduledDate !== newJob.scheduledAt) {
+        contentState = await apiRescheduleContent(content.id, newJob.scheduledAt);
+        setContents(prev => prev.map(c => (c.id === contentState!.id ? contentState! : c)));
+      }
       const blobs = design ? await renderPublishJpegs(design) : files;
       if (!blobs.length) throw new Error("Selecciona contenido aprobado o adjunta JPEG reales.");
       const mediaIds: string[] = [];
       for (const blob of blobs) mediaIds.push(await uploadPublishJpeg(blob));
       await createAutoPublishJob({ platform: newJob.platform, contentType: newJob.contentType,
         scheduledDate: newJob.scheduledAt, caption: newJob.caption, connectionId, mediaIds,
-        ...(content && design ? { contentId: content.id, designId: design.id, contentUpdatedAt: content.updatedAt, designUpdatedAt: design.updatedAt } : {}),
+        ...(contentState && design ? { contentId: contentState.id, designId: design.id, contentUpdatedAt: contentState.updatedAt, designUpdatedAt: design.updatedAt } : {}),
       });
-      setLastAction("Trabajo de publicación creado");
+      setLastAction(`Trabajo de publicación creado para el ${formatSpanishDate(newJob.scheduledAt)}, 12:00 p. m. Bogotá`);
       setShowCreateJobModal(false);
       setNewJob({ platform: "instagram", contentType: "post", scheduledAt: "", caption: "" });
       await loadJobs();
@@ -910,6 +925,35 @@ export default function AutoPublishView() {
                   onChange={(e) => setNewJob({ ...newJob, scheduledAt: e.target.value })}
                   className="w-full rounded-lg border border-[#252552] bg-[#101026] px-3 py-2 text-white font-mono focus:border-[#00C2FF] focus:outline-none"
                 />
+                {(() => {
+                  const content = contents.find(c => c.id === selectedContentId);
+                  const assess = assessScheduledDate(newJob.scheduledAt, newJob.contentType, schedule);
+                  const conflicts = [...assess.conflicts, ...linkConflicts(newJob.scheduledAt, content, assess)];
+                  if (content && newJob.caption.trim() !== content.caption.trim()) {
+                    conflicts.push("El texto/editado difiere del caption aprobado en Marketing Studio; el servidor exige que coincida. Restaura el texto original (borra y vuelve a seleccionar el contenido) o reprograma solo la fecha.");
+                  }
+                  return (
+                    <div className="mt-2 space-y-1.5" role="status">
+                      <p className="text-[11px] text-[#a5a5cf]">
+                        {assess.valid
+                          ? <>Entrega efectiva: <span className="text-white">{formatSpanishDate(newJob.scheduledAt)}, 12:00 p. m. Bogotá</span> — {assess.future ? "dentro de la ventana de 90 días" : "fecha pasada o de hoy en Bogotá"}. Hora fija 12:00; no se puede cambiar la hora.</>
+                          : "Ingresa una fecha para ver la entrega efectiva (12:00 p. m. Bogotá) y los conflictos antes de enviar."}
+                      </p>
+                      {conflicts.length > 0 && (
+                        <ul className="list-none space-y-1">
+                          {conflicts.map((message) => (
+                            <li key={message} className={`flex items-start gap-2 rounded border p-2 text-[11px] ${(assess.submittable && assess.allowsFormat !== false) ? "border-[#F59E0B]/40 bg-[#F59E0B]/5 text-[#F6D68D]" : "border-[#EF4444]/40 bg-[#EF4444]/5 text-[#F3B1B1]"}`}>
+                              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {message}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {assess.valid && assess.future && assess.within90 && assess.allowsFormat === true && conflicts.length === 0 && (
+                        <p className="text-[11px] text-[#10B981]">✓ La fecha cumple la ventana de 90 días y el calendario semanal del {formatLabel(newJob.contentType)} en {formatSpanishDate(newJob.scheduledAt).split(",")[0]}.</p>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block text-[#a5a5cf] mb-1 font-mono">CAPTION / TEXTO</label>

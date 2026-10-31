@@ -148,3 +148,31 @@ export async function apiSaveContent(input: ContentInput): Promise<ContentItem> 
 export async function apiDeleteContent(id: string): Promise<void> {
   await apiClient.deleteContent(id);
 }
+
+/** Reprograma un contenido aprobado sin crear copias: PATCH semántico sobre el
+ * mismo registro (mismo id, mismo designId, mismas campañas y estado). Solo
+ * cambian la fecha programada y updatedAt. Confirma con una lectura de vuelta;
+ * si la fecha no quedó aplicada, lanza error sin retroceder a local. */
+export async function apiRescheduleContent(id: string, date: string): Promise<ContentItem> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Fecha inválida: usa YYYY-MM-DD");
+  const current = await apiClient.getContent(id);
+  const record = { ...current.record, scheduledDate: date, updatedAt: Date.now() };
+  await apiClient.updateContent(id, record);
+  const confirmed = await apiClient.getContent(id);
+  if (String(confirmed.record.scheduledDate) !== date) {
+    throw new Error("No se pudo confirmar la nueva fecha en D1; no se creó ningún trabajo.");
+  }
+  return {
+    id: String(confirmed.record.id),
+    campaignId: (confirmed.record.campaignId as string) ?? undefined,
+    designId: (confirmed.record.designId as string) ?? undefined,
+    title: String(confirmed.record.title),
+    format: (confirmed.record.format as ContentItemFormat) ?? "post",
+    status: (confirmed.record.status as ContentStatus) ?? "Borrador",
+    scheduledDate: String(confirmed.record.scheduledDate),
+    caption: String(confirmed.record.caption),
+    slides: (confirmed.record.slides as ContentItem["slides"] | undefined),
+    createdAt: Number(confirmed.record.createdAt) ?? Date.now(),
+    updatedAt: Number(confirmed.record.updatedAt) ?? Date.now(),
+  };
+}
