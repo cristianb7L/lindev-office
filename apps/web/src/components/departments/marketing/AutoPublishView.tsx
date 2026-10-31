@@ -92,7 +92,8 @@ export default function AutoPublishView() {
     try {
       const job = await createAutoPublishJob({ platform: "instagram", contentType: "post", immediate: true, caption: "La IA necesita dirección.\n\nDefine el objetivo. Conecta el contexto. Mantén la revisión humana en cada decisión importante.\n\nExploremos tu próximo proyecto", connectionId: "instagram_1306868555839171", mediaIds: ["c01769fe-939a-42df-a6e8-dc861d441d37"] } as any);
       const res = await publishTestNow(job.id);
-      setLastAction(`Publicado: ${res.job.metaPostId ?? res.job.id}`);
+      if (res.job.status === "published" && res.job.metaPostId) setLastAction(`Publicado: ${res.job.metaPostId}`);
+      else setLastAction(`No publicado (${res.job.status}): ${res.job.errorMessage ?? "sin detalle"}`);
       await loadJobs();
     } catch (e: any) { setLastAction(e?.message ?? "Error"); }
     finally { setPublishingTest(false); }
