@@ -61,32 +61,54 @@ export async function getCampaigns(): Promise<Campaign[]> {
   return items.map(toCampaign);
 }
 
-export async function saveCampaign(campaign: Omit<Campaign, "id" | "createdAt" | "updatedAt"> & { id?: string }): Promise<Campaign> {
+/** Datos de entrada para guardar una campaña (modo cloud requiere id/createdAt/updatedAt). */
+type CampaignSaveInput = {
+  name: string;
+  objective: string;
+  targetAudience: string;
+  startDate: string;
+  endDate: string;
+  status: CampaignStatus;
+  id?: string;
+  createdAt?: number;
+  updatedAt?: number;
+};
+
+export async function saveCampaign(campaign: CampaignSaveInput): Promise<Campaign> {
   if (storageMode === "local") {
     const { saveCampaign: saveLocalCampaign } = await import("@/lib/marketing-storage");
-    return saveLocalCampaign(campaign);
+    return saveLocalCampaign(campaign as Parameters<typeof saveLocalCampaign>[0]);
   }
+  const now = Date.now();
+  const id = campaign.id || `camp_${now}_${Math.random().toString(36).substring(2, 6)}`;
+
   if (campaign.id) {
     await apiClient.updateCampaign(campaign.id, {
+      id: campaign.id,
       name: campaign.name,
       objective: campaign.objective,
       targetAudience: campaign.targetAudience,
       startDate: campaign.startDate,
       endDate: campaign.endDate,
       status: campaign.status,
+      createdAt: campaign.createdAt ?? now,
+      updatedAt: now,
     });
     const { record } = await apiClient.getCampaign(campaign.id);
     return toCampaign(record);
   }
-  const { id } = await apiClient.createCampaign({
+  const { id: createdId } = await apiClient.createCampaign({
+    id,
     name: campaign.name,
     objective: campaign.objective,
     targetAudience: campaign.targetAudience,
     startDate: campaign.startDate,
     endDate: campaign.endDate,
     status: campaign.status,
+    createdAt: now,
+    updatedAt: now,
   });
-  const { record } = await apiClient.getCampaign(id);
+  const { record } = await apiClient.getCampaign(createdId);
   return toCampaign(record);
 }
 
@@ -120,27 +142,44 @@ export async function getContentById(id: string): Promise<ContentItem | null> {
   }
 }
 
-export async function saveContent(content: Omit<ContentItem, "id" | "createdAt" | "updatedAt"> & { id?: string }): Promise<ContentItem> {
+/** Datos de entrada para guardar un contenido (modo cloud requiere id/createdAt/updatedAt). */
+type ContentSaveInput = {
+  campaignId?: string;
+  designId?: string;
+  title: string;
+  format: ContentItemFormat;
+  status: ContentStatus;
+  scheduledDate: string;
+  caption: string;
+  slides?: unknown[];
+  id?: string;
+  createdAt?: number;
+  updatedAt?: number;
+};
+
+export async function saveContent(content: ContentSaveInput): Promise<ContentItem> {
   if (storageMode === "local") {
     const { saveContent: saveLocalContent } = await import("@/lib/marketing-storage");
-    return saveLocalContent(content);
+    return saveLocalContent(content as Parameters<typeof saveLocalContent>[0]);
   }
   const cleanCaption = sanitizeNoHashtags(content.caption || "");
+  const now = Date.now();
+  const id = content.id || `content_${now}_${Math.random().toString(36).substring(2, 6)}`;
   const payload: Record<string, unknown> = {
     ...content,
+    id,
     caption: cleanCaption,
+    createdAt: content.createdAt ?? now,
+    updatedAt: now,
   };
-  delete (payload as Record<string, unknown>).id;
-  delete (payload as Record<string, unknown>).createdAt;
-  delete (payload as Record<string, unknown>).updatedAt;
 
   if (content.id) {
     await apiClient.updateContent(content.id, payload);
     const { record } = await apiClient.getContent(content.id);
     return toContentItem(record);
   }
-  const { id } = await apiClient.createContent(payload);
-  const { record } = await apiClient.getContent(id);
+  const { id: createdId } = await apiClient.createContent(payload);
+  const { record } = await apiClient.getContent(createdId);
   return toContentItem(record);
 }
 

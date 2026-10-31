@@ -74,9 +74,8 @@ test("storage-provider: cloud mode no lee ni escribe claves de negocio en localS
   const campaignRecords: Record<string, unknown>[] = [];
   (ac.apiClient as any).listCampaigns = async () => campaignRecords;
   (ac.apiClient as any).createCampaign = async (input: any) => {
-    const id = `camp_${Date.now()}`;
-    const record = { id, ...input, source: "cloud" };
-    campaignRecords.push(record);
+    const id = input.id || `camp_${Date.now()}`;
+    campaignRecords.push({ ...input, id, source: "cloud" });
     return { id, source: "cloud" };
   };
   (ac.apiClient as any).getCampaign = async (id: string) => {
@@ -394,6 +393,96 @@ test("storage-provider: preservación de id al editar contenido", async () => {
   const byId = await sp.getContentById(idBefore);
   assert.equal(byId?.title, "Editado", "el título actualizado es visible");
   assert.equal(byId?.status, "Aprobado", "el estado actualizado es visible");
+
+  sp.setStorageMode("local");
+});
+
+// ── Prueba 14: cloud mode guarda y recupera campaña con datos reales del usuario ──
+// Datos reportados en el incidente: nombre "Prueba Cloud LinDev", objetivo,
+// audiencia, fechas 31/10/2026 → 02/11/2026, estado "Planificada".
+// Verifica que el payload enviado al backend incluya id, createdAt y updatedAt
+// (campos obligatorios del campaignSchema) para evitar "Campaign inválido".
+
+test("storage-provider: cloud mode guarda campaña con datos del usuario y propaga id/createdAt/updatedAt", async () => {
+  const { sp, ac } = await loadStorageProvider();
+  sp.setStorageMode("cloud");
+
+  const campaignRecords: Record<string, unknown>[] = [];
+  (ac.apiClient as any).listCampaigns = async () => campaignRecords.map((r) => r.record);
+  (ac.apiClient as any).createCampaign = async (input: any) => {
+    // Simula validación del backend: requiere id, createdAt, updatedAt
+    assert.ok(input.id, "el backend requiere id en el payload de campaña");
+    assert.ok(typeof input.createdAt === "number" && input.createdAt > 0, "el backend requiere createdAt numérico");
+    assert.ok(typeof input.updatedAt === "number" && input.updatedAt > 0, "el backend requiere updatedAt numérico");
+    const id = input.id || `camp_${Date.now()}`;
+    const record = { ...input, id, source: "cloud" };
+    campaignRecords.push({ record, source: "cloud" });
+    return { id, source: "cloud" };
+  };
+  (ac.apiClient as any).getCampaign = async (id: string) => {
+    const entry = campaignRecords.find((r: any) => r.record.id === id);
+    if (!entry) throw new Error("not found");
+    return { record: entry.record, source: entry.source };
+  };
+  (ac.apiClient as any).updateCampaign = async (id: string, input: any) => {
+    const idx = campaignRecords.findIndex((r: any) => r.record.id === id);
+    if (idx === -1) throw new Error("not found");
+    campaignRecords[idx] = { record: { ...campaignRecords[idx].record, ...input, source: "cloud" }, source: "cloud" };
+  };
+  (ac.apiClient as any).deleteCampaign = async (id: string) => {
+    const idx = campaignRecords.findIndex((r: any) => r.record.id === id);
+    if (idx === -1) throw new Error("not found");
+    campaignRecords.splice(idx, 1);
+  };
+
+  const now = Date.now();
+  const created = await sp.saveCampaign({
+    name: "Prueba Cloud LinDev",
+    objective: "generar clientes",
+    targetAudience: "dueños de negocios",
+    startDate: "2026-10-31",
+    endDate: "2026-11-02",
+    status: "Planificada",
+  });
+
+  assert.ok(created.id, "la campaña creada tiene id");
+  assert.equal(created.name, "Prueba Cloud LinDev");
+  assert.equal(created.objective, "generar clientes");
+  assert.equal(created.targetAudience, "dueños de negocios");
+  assert.equal(created.startDate, "2026-10-31");
+  assert.equal(created.endDate, "2026-11-02");
+  assert.equal(created.status, "Planificada");
+  assert.ok(created.createdAt > 0, "createdAt es un timestamp válido");
+  assert.ok(created.updatedAt > 0, "updatedAt es un timestamp válido");
+
+  // Recuperar tras "recargar" (getCampaigns lee de la API)
+  const all = await sp.getCampaigns();
+  assert.equal(all.length, 1, "hay 1 campaña tras guardar en cloud");
+  assert.equal(all[0].name, "Prueba Cloud LinDev", "la campaña aparece en la lista");
+  assert.equal(all[0].id, created.id, "el id es consistente");
+
+  // Editar la campaña (simula edición desde Marketing Studio)
+  const updated = await sp.saveCampaign({
+    id: created.id,
+    name: "Prueba Cloud LinDev (Editada)",
+    objective: "generar clientes",
+    targetAudience: "dueños de negocios",
+    startDate: "2026-10-31",
+    endDate: "2026-11-02",
+    status: "Activa",
+    createdAt: created.createdAt,
+    updatedAt: now,
+  });
+
+  assert.equal(updated.id, created.id, "el id se preserva al editar");
+  assert.equal(updated.name, "Prueba Cloud LinDev (Editada)");
+  assert.equal(updated.status, "Activa");
+  assert.ok(updated.updatedAt >= created.createdAt, "updatedAt se actualiza al editar");
+
+  // Recuperar tras edición
+  const all2 = await sp.getCampaigns();
+  assert.equal(all2.length, 1, "sigue habiendo 1 campaña tras editar");
+  assert.equal(all2[0].name, "Prueba Cloud LinDev (Editada)", "el nombre editado es visible");
 
   sp.setStorageMode("local");
 });
