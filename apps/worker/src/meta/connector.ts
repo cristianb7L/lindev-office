@@ -199,19 +199,14 @@ function diagnosticFromError(error: unknown): { errorName?: string; causeName?: 
  * production diagnostics: minimal fetch recovers every rejected full call.
  */
 async function metaFetch(stage: string, url: string, init: RequestInit): Promise<Response | undefined> {
-  try { return await fetch(url, { ...init, signal: exchangeTimeoutSignal(), redirect: "error" }); }
-  catch (error) { logMetaDiagnostics({ stage, detail: "transport_error", ...diagnosticFromError(error) }); }
-  // Irreversible POSTs are NEVER re-sent automatically after a transport failure.
-  if ((init.method ?? "GET") !== "GET") return undefined;
-  try {
-    const recovered = await fetch(url, { method: init.method ?? "GET", headers: init.headers, body: init.body });
-    if (recovered) logMetaDiagnostics({ stage: `${stage}_minimal`, detail: "minimal_fetch_recovered", httpStatus: recovered.status });
-    return recovered;
-  }
-  catch (error) {
-    logMetaDiagnostics({ stage: `${stage}_minimal`, detail: "minimal_transport_error", ...diagnosticFromError(error) });
+  let response: Response | undefined;
+  try { response = await fetch(url, { ...init, signal: exchangeTimeoutSignal(), redirect: "manual" }); }
+  catch (error) { logMetaDiagnostics({ stage, detail: "transport_error", ...diagnosticFromError(error) }); return undefined; }
+  if (response && response.status >= 300 && response.status < 400) {
+    logMetaDiagnostics({ stage, detail: "redirect_rejected", httpStatus: response.status });
     return undefined;
   }
+  return response;
 }
 export async function exchangeMetaCodeForToken(input: { code: string; clientId: string; clientSecret: string; redirectUri: string }): Promise<MetaExchange> {
   const exchange = async (params: Record<string, string>, stage: string) => {
