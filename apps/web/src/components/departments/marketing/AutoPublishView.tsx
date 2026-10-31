@@ -86,19 +86,23 @@ const FORMAT_OPTIONS: readonly AutoPublishContentType[] = ["post", "carousel", "
 
 export default function AutoPublishView() {
   const handlePublishTestNow = async () => {
-    if (!window.confirm("Esta acción publicará contenido real en @lindev.ai. ¿Continuar?")) return;
+    const ok = window.confirm("Esta acción publicará contenido real en @lindev.ai (IG 17841423623287091).\nJPEG: c01769fe-939a-42df-a6e8-dc861d441d37 (1080x1350).\nCaption:\nLa IA necesita dirección.\n\nDefine el objetivo. Conecta el contexto. Mantén la revisión humana en cada decisión importante.\n\nExploremos tu próximo proyecto\n\n¿Confirmar publicación?");
+    if (!ok) return;
+    setPublishingTest(true);
     try {
       const job = await createAutoPublishJob({ platform: "instagram", contentType: "post", immediate: true, caption: "La IA necesita dirección.\n\nDefine el objetivo. Conecta el contexto. Mantén la revisión humana en cada decisión importante.\n\nExploremos tu próximo proyecto", connectionId: "instagram_1306868555839171", mediaIds: ["c01769fe-939a-42df-a6e8-dc861d441d37"] } as any);
       const res = await publishTestNow(job.id);
       setLastAction(`Publicado: ${res.job.metaPostId ?? res.job.id}`);
       await loadJobs();
     } catch (e: any) { setLastAction(e?.message ?? "Error"); }
+    finally { setPublishingTest(false); }
   };
 
   const [tab, setTab] = useState<Tab>("overview");
   const [connections, setConnections] = useState<AutoPublishConnection[]>([]);
   const [jobs, setJobs] = useState<AutoPublishJob[]>([]);
   const [schedule, setScheduleState] = useState<WeeklySchedule | null>(null);
+  const [publishingTest, setPublishingTest] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastAction, setLastAction] = useState<string | null>(null);
@@ -732,6 +736,14 @@ export default function AutoPublishView() {
             >
               <Plus className="w-4 h-4" />
               <span>Nuevo trabajo</span>
+            </button>
+            <button
+              onClick={handlePublishTestNow}
+              disabled={publishingTest}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#EF4444] text-white text-xs font-medium shadow-md hover:opacity-95 transition-all disabled:opacity-50"
+            >
+              <Play className="w-4 h-4" />
+              <span>{publishingTest ? "Publicando…" : "Publicar prueba ahora"}</span>
             </button>
           </div>
 
