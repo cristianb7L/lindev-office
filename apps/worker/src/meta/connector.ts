@@ -152,7 +152,7 @@ async function graph(path: string, token: string, body?: Record<string, unknown>
       method: body ? "POST" : "GET",
       headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20000), redirect: "error",
+      signal: exchangeTimeoutSignal(), redirect: "error",
     });
     data = await response.json();
   } catch { throw new GraphFailure(undefined, !commit, commit); }
@@ -178,17 +178,40 @@ export function logMetaDiagnostics(event: MetaDiag): void {
 class ExchangeFailure extends Error {
   constructor(public httpStatus: number | undefined, public metaErrorCode: number | undefined) { super("Meta rechazó el intercambio OAuth"); }
 }
+/** Timeout signal evaluated safely: an unsupported AbortSignal.timeout must not
+ *  be mistaken for a network failure inside fetch's try/catch. */
+function exchangeTimeoutSignal(): AbortSignal | undefined {
+  try { return typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(20_000) : undefined; }
+  catch { logMetaDiagnostics({ stage: "timeout_signal", detail: "unsupported" }); return undefined; }
+}
+/** Never logs raw messages/URLs: only exception shape (name, cause code). */
+function diagnosticFromError(error: unknown): { errorName?: string; causeName?: string; causeCode?: string | number } {
+  const err = error as { name?: unknown; cause?: { name?: unknown; code?: unknown } };
+  return { errorName: typeof err?.name === "string" ? err.name : undefined,
+    causeName: typeof err?.cause?.name === "string" ? err.cause.name : undefined,
+    causeCode: (typeof err?.cause?.code === "string" || typeof err?.cause?.code === "number") ? err.cause.code : undefined };
+}
 export async function exchangeMetaCodeForToken(input: { code: string; clientId: string; clientSecret: string; redirectUri: string }): Promise<MetaExchange> {
-  const exchange = async (params: Record<string, string>, stage: string) => {
-    let response: Response;
-    try {
-      response = await fetch(`${META_GRAPH_BASE}/oauth/access_token?${new URLSearchParams(params)}`, {
-        signal: AbortSignal.timeout(20000), redirect: "error",
-      });
-    } catch (error) {
-      logMetaDiagnostics({ stage, detail: "transport_error" });
-      throw error;
+  // Minimal init (method-only) is the last-resort transport: proves whether any
+  // fetch init option (signal/redirect) is rejected by the runtime.
+  const send = async (stage: string, url: string, init: RequestInit): Promise<Response | undefined> => {
+    try { return await fetch(url, init); }
+    catch (error) {
+      const shape = diagnosticFromError(error);
+      const minimal = !(init.signal || init.redirect);
+      logMetaDiagnostics({ stage, detail: minimal ? "minimal_transport_error" : "transport_error", ...shape });
+      return undefined;
     }
+  };
+  const exchange = async (params: Record<string, string>, stage: string) => {
+    const url = `${META_GRAPH_BASE}/oauth/access_token?${new URLSearchParams(params)}`;
+    const fullInit: RequestInit = { method: "GET", signal: exchangeTimeoutSignal(), redirect: "error" };
+    let response = await send(stage, url, fullInit);
+    if (!response) {
+      response = await send(stage + "_minimal", url, { method: "GET" });
+      if (response) logMetaDiagnostics({ stage: stage + "_minimal", detail: "minimal_fetch_recovered", httpStatus: response.status });
+    }
+    if (!response) throw new TypeError("outgoing fetch unavailable");
     let data: { access_token?: string; expires_in?: number; error?: { code?: number } } = {};
     try { data = await response.json() as typeof data; } catch { logMetaDiagnostics({ stage, detail: "non_json_response", httpStatus: response.status }); }
     if (!response.ok || data.error || !data.access_token) {
@@ -221,15 +244,16 @@ export async function exchangeMetaCodeForToken(input: { code: string; clientId: 
  * back to fb_exchange_token, which fails harmlessly if the token is a SUAT.
  */
 async function probeBusinessIntegrationToken(accessToken: string): Promise<boolean | undefined> {
-  let response: Response;
+  let response: Response | undefined;
   try {
     response = await fetch(`${META_GRAPH_BASE}/me?fields=client_business_id`, {
-      headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(20000), redirect: "error",
+      headers: { authorization: `Bearer ${accessToken}` }, signal: exchangeTimeoutSignal(), redirect: "error",
     });
   } catch (error) {
-    logMetaDiagnostics({ stage: "token_type_probe", detail: "transport_error" });
+    logMetaDiagnostics({ stage: "token_type_probe", detail: "transport_error", ...diagnosticFromError(error) });
     return undefined;
   }
+  if (!response) return undefined;
   let data: { client_business_id?: unknown; error?: { code?: number } } = {};
   try { data = await response.json() as typeof data; } catch { logMetaDiagnostics({ stage: "token_type_probe", detail: "non_json_response", httpStatus: response.status }); return undefined; }
   if (typeof data.client_business_id === "string" && data.client_business_id.length > 0) return true;

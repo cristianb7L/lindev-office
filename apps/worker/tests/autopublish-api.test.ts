@@ -156,8 +156,44 @@ test("Unified Login SUAT: no fb_exchange_token, delegated page token, permission
   } finally { globalThis.fetch = original; }
 });
 
-test("OAuth failure exposes only safe diagnostics: stages and Meta error codes, never secrets", async () => {
+test("transport_error self-heals: minimal fetch (no signal/redirect) recovers the exchange", async () => {
   const { call } = await api();
+  const start = await call("/connections", { platform: "facebook" });
+  const { state } = await start.json() as any;
+  const original = globalThis.fetch; const originalLog = console.log; const lines: string[] = [];
+  console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  let noisyAttempts = 0, minimalAttempts = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (!url.pathname.endsWith("/oauth/access_token") && !url.pathname.endsWith("/me/permissions") && !url.pathname.endsWith("/me/accounts") && !url.pathname.endsWith("/me")) throw new Error(`Unexpected network ${url.pathname}`);
+    if (url.pathname.endsWith("/oauth/access_token")) {
+      if (init && "signal" in init && init.signal) {
+        noisyAttempts++;
+        // Simulate a runtime that rejects a fetch init option (not a network fault).
+        const rejection = new TypeError("fetch init rejected"); rejection.name = "TypeError"; throw rejection;
+      }
+      minimalAttempts++;
+      if (url.searchParams.get("grant_type") === "fb_exchange_token") return Response.json({ access_token: "user-long", expires_in: 5184000 });
+      return Response.json({ access_token: "user-short-ok", expires_in: 3600 });
+    }
+    if (url.pathname.endsWith("/me")) return Response.json({});
+    if (url.pathname.endsWith("/me/permissions")) return Response.json({ data: requiredScopes("facebook").map(permission => ({ permission, status: "granted" })) });
+    return Response.json({ data: [{ id: "p-ok", name: "Page", access_token: "pt", tasks: ["CREATE_CONTENT"] }] });
+  };
+  try {
+    const res = await call(`/connections/callback?state=${state}&code=secret-code-value`);
+    assert.equal(res.status, 303, await res.clone().text());
+    assert.equal(noisyAttempts, 2, "code exchange and fb_exchange_token hit the noisy transport");
+    assert.ok(minimalAttempts >= 2, "minimal transport recovered the exchanges");
+  } finally { globalThis.fetch = original; console.log = originalLog; }
+  const diags = lines.filter(l => l.includes("autopublish-oauth")).map(l => JSON.parse(l) as any);
+  const noisy = diags.filter(d => d.detail === "transport_error");
+  assert.ok(noisy.length >= 2 && noisy.every(d => d.errorName === "TypeError"), "original exception name logged, no message");
+  assert.ok(diags.filter(d => d.detail === "minimal_fetch_recovered").length >= 2, "recovery recorded");
+  assert.ok(!lines.join(" ").includes("secret-code-value") && !lines.join(" ").includes(state), "no secrets in diagnostics");
+});
+
+test("OAuth failure exposes only safe diagnostics: stages and Meta error codes, never secrets", async () => {  const { call } = await api();
   const start = await call("/connections", { platform: "facebook" });
   const { state } = await start.json() as any;
   const original = globalThis.fetch;

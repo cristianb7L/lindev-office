@@ -78,6 +78,7 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
       if (claims.kind !== "authorize") { logMetaDiagnostics({ stage: "state_check", detail: "unexpected_kind" }); fail("State OAuth incorrecto"); }
       if (url.searchParams.has("error")) { logMetaDiagnostics({ stage: "state_check", detail: "meta_reported_user_cancel" }); fail("Autorización de Meta cancelada"); }
       const code = stringOf(url.searchParams.get("code"), "code");
+      logMetaDiagnostics({ stage: "config_check", detail: `app_id:${cfg.clientId ? "set" : "unset"}|app_secret:${cfg.clientSecret ? "set" : "unset"}|redirect:${cfg.redirectUri ? "set" : "unset"}|config_id:${cfg.loginConfigId ? "set" : "unset"}` });
       logMetaDiagnostics({ stage: "state_check", detail: "ok" });
       const exchanged = await exchangeMetaCodeForToken({ code, clientId: cfg.clientId, clientSecret: cfg.clientSecret, redirectUri: claims.redirectUri });
       if (!exchanged.ok) return json(400, { ok: false, error: exchanged.error });
