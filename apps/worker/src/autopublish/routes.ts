@@ -8,6 +8,7 @@ import { DEFAULT_SCHEDULE, DAYS, bogotaNoon, supportedFormat, type AutoPublishEn
 import { saveMedia, mediaUrls, publicOrigin, sha256 } from "./media";
 import { runAutoPublish, runtimeState, setRuntimeMode, type RuntimeMode } from "./runner";
 import * as editorial from "./editorial";
+import { renderCreativeJpeg, type RenderableDesign } from "./render";
 
 const fail = (message: string): never => { throw new StoreError("validation", message); };
 const platformOf = (value: unknown): Platform => value === "instagram" || value === "facebook" ? value : fail("Plataforma inválida");
@@ -318,35 +319,54 @@ async function handleIngestResult(request: Request, st: OwnerStore, env: AutoPub
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(400, { ok: false, error: "fecha inválida: usa YYYY-MM-DD" });
   const images = (Array.isArray(body.imagesBase64) ? body.imagesBase64 : body.imageBase64 !== undefined ? [body.imageBase64] : [])
     .filter((value): value is string => typeof value === "string");
-  if (images.length === 0) return json(400, { ok: false, error: "imagesBase64 requerido" });
   // Idempotencia por fecha: un refresco del pipeline no debe duplicar el trabajo.
   const existing = await store.jobByOriginRef(st, date);
   if (existing) return json(200, { ok: true, jobId: existing.id, alreadyScheduled: true });
   const pending = (await editorial.listPendingDesigns(st)).find(p => p.date === date);
   if (!pending) return json(409, { ok: false, error: "No existe un borrador pendiente para esa fecha (ya renderizado, regenerado o fuera de ventana)" });
-  const expectedCount = pending.format === "carousel" ? 5 : 1;
-  if (pending.format === "carousel" ? (images.length < 2 || images.length > 10) : images.length !== 1) {
+  const design = pending.design as RenderableDesign;
+  let imagesBase64 = images;
+  if (imagesBase64.length === 0) {
+    // Fase 3: render autónomo. El Worker genera el JPEG desde el diseño en D1,
+    // sin navegador y sin que una Action externa deba suministrar la imagen.
+    const count = design.content?.slides?.length ?? (pending.format === "carousel" ? 5 : 1);
+    imagesBase64 = [];
+    for (let s = 0; s < count; s++) {
+      const rendered = await renderCreativeJpeg(design, { slide: s });
+      imagesBase64.push(Buffer.from(rendered.bytes).toString("base64"));
+    }
+  }
+  if (pending.format === "carousel" ? (imagesBase64.length < 2 || imagesBase64.length > 10) : imagesBase64.length !== 1) {
     return json(400, { ok: false, error: `Cantidad inválida de JPEG para ${pending.format}` });
   }
-  void expectedCount;
+  const result = await scheduleFromRender(st, env, pending, imagesBase64);
+  if (!result) return json(409, { ok: false, error: "Instagram no está conectado" });
+  return json(201, { ok: true, jobId: result.jobId });
+}
+
+/** Guarda medios, aprueba contenido/diseño y crea el trabajo autónomo (idempotente). */
+async function scheduleFromRender(
+  st: OwnerStore,
+  env: AutoPublishEnv,
+  pending: editorial.PendingPlan,
+  imagesBase64: string[],
+): Promise<{ jobId: string } | null> {
   const platform: Platform = "instagram";
   const connections = await store.listMetaConnections(st);
   const connection = connections.find(c => c.platform === platform && c.connected);
-  if (!connection) return json(409, { ok: false, error: "Instagram no está conectado" });
+  if (!connection) return null;
   const mediaIds: string[] = [];
-  for (const imageBase64 of images) {
+  for (const imageBase64 of imagesBase64) {
     const media = await saveMedia(st, imageBase64);
     mediaIds.push(media.id);
   }
   await mediaUrls(st, mediaIds, env, false);
-  // Aprueba contenido + diseño exactamente como Marketing Studio, ahora con
-  // render verificado (dimensiones/estructura validadas en saveMedia).
   const nowTs = Date.now();
   const contentRecord = (await marketing.getContent(st, pending.contentId)).record;
   const designRecord = (await marketing.getDesign(st, pending.designId)).record;
   await marketing.updateContent(st, pending.contentId, { ...contentRecord, status: "Aprobado", updatedAt: nowTs });
   await marketing.updateDesign(st, pending.designId, { ...designRecord, status: "Aprobado", updatedAt: nowTs });
-  const scheduledAt = bogotaNoon(date);
+  const scheduledAt = bogotaNoon(pending.date);
   const identity = [pending.contentId];
   const dedupeKey = await sha256(JSON.stringify([platform, connection.id, pending.format, identity, scheduledAt]));
   const jobId = `job_${crypto.randomUUID()}`;
@@ -355,15 +375,35 @@ async function handleIngestResult(request: Request, st: OwnerStore, env: AutoPub
       id: jobId, platform, contentType: pending.format, connectionId: connection.id,
       contentId: pending.contentId, designId: pending.designId, contentUpdatedAt: nowTs, designUpdatedAt: nowTs,
       caption: pending.caption, mediaIds, scheduledAt, status: "pending", retryCount: 0, maxRetries: 3,
-      dedupeKey, origin: "autonomous", originRef: date, createdAt: nowTs, updatedAt: nowTs,
+      dedupeKey, origin: "autonomous", originRef: pending.date, createdAt: nowTs, updatedAt: nowTs,
     });
   } catch (error) {
     if (error instanceof StoreError && error.kind === "duplicate") {
-      return json(200, { ok: true, jobId: (await store.jobByOriginRef(st, date))?.id ?? jobId, alreadyScheduled: true });
+      return { jobId: (await store.jobByOriginRef(st, pending.date))?.id ?? jobId };
     }
     throw error;
   }
-  return json(201, { ok: true, jobId });
+  return { jobId };
+}
+
+/** Fase 3: renderiza borradores pendientes cuyo turno ya llegó y los deja listos como trabajos. */
+export async function prepareAutonomousJobs(st: OwnerStore, env: AutoPublishEnv, now: number): Promise<{ prepared: number }> {
+  const pending = await editorial.listPendingDesigns(st);
+  let prepared = 0;
+  for (const p of pending) {
+    const dueAt = new Date(bogotaNoon(p.date)).getTime();
+    if (dueAt > now) continue;
+    const design = p.design as RenderableDesign;
+    const count = design.content?.slides?.length ?? (p.format === "carousel" ? 5 : 1);
+    const imagesBase64: string[] = [];
+    for (let s = 0; s < count; s++) {
+      const rendered = await renderCreativeJpeg(design, { slide: s });
+      imagesBase64.push(Buffer.from(rendered.bytes).toString("base64"));
+    }
+    const result = await scheduleFromRender(st, env, p, imagesBase64);
+    if (result) prepared++;
+  }
+  return { prepared };
 }
 
 async function createJob(body: Record<string, unknown>, st: OwnerStore, env: AutoPublishEnv): Promise<Response> {

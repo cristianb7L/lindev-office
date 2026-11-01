@@ -6,6 +6,7 @@ import * as marketing from "../db/store";
 import { publishToMeta, requiredScopes, confirmMetaPublication } from "../meta/connector";
 import * as editorial from "./editorial";
 import { mediaUrls } from "./media";
+import { prepareAutonomousJobs } from "./routes";
 
 export type RuntimeMode = "active" | "paused" | "dry_run";
 const RUNTIME_KEY = "autopublish_runtime";
@@ -70,6 +71,7 @@ export interface CronReport {
   processed: number;
   reconciled: number;
   prepared: number;
+  rendered: number;
   note?: string;
 }
 
@@ -137,7 +139,7 @@ export async function runAutoPublish(
   const killSwitch = env.AUTOPUBLISH_ENABLED === "false";
 
   if (!env.DB || !env.OWNER_GITHUB_ID || !env.META_ENCRYPTION_SECRET) {
-    return { enabled: true, gate: "disabled", processed: 0, reconciled: 0, prepared: 0, note: "Configuración incompleta" };
+    return { enabled: true, gate: "disabled", processed: 0, reconciled: 0, prepared: 0, rendered: 0, note: "Configuración incompleta" };
   }
   const st: OwnerStore = { db: env.DB, ownerId: env.OWNER_GITHUB_ID.trim(), now: () => now };
   const runtime = await runtimeState(st);
@@ -149,12 +151,12 @@ export async function runAutoPublish(
   if (inline) {
     if (killSwitch) return { enabled: false, gate: "disabled" };
     if (options.force !== true && runtime.mode !== "active") {
-      return { enabled: true, gate: runtime.mode, processed: 0, reconciled: 0, prepared: 0, note: "La automatización está pausada; activa el modo automatico para publicar." };
+      return { enabled: true, gate: runtime.mode, processed: 0, reconciled: 0, prepared: 0, rendered: 0, note: "La automatización está pausada; activa el modo automatico para publicar." };
     }
     const target = await optionalRecord(store.getAutoPublishJob(st, options.onlyJobId!));
-    if (!target) return { enabled: true, gate: runtime.mode, processed: 0, reconciled: 0, prepared: 0, note: "trabajo no encontrado" };
+    if (!target) return { enabled: true, gate: runtime.mode, processed: 0, reconciled: 0, prepared: 0, rendered: 0, note: "trabajo no encontrado" };
     await processJob(st, env, target.record, now, runtime.mode === "dry_run");
-    return { enabled: true, gate: runtime.mode, processed: 1, reconciled: 0, prepared: 0 };
+    return { enabled: true, gate: runtime.mode, processed: 1, reconciled: 0, prepared: 0, rendered: 0 };
   }
 
   // ── Ruta cron (Fase 2) ──
@@ -177,10 +179,16 @@ export async function runAutoPublish(
 
   // Publicación autónoma real/secado: SOLO origin='autonomous'.
   let processed = 0;
+  let rendered = 0;
   let note: string | undefined;
   if (gate === "active" || gate === "dry_run") {
+    // Fase 3: render autónomo de borradores pendientes cuyo turno llegó (JPEG + trabajo).
+    try {
+      const preparedRender = await prepareAutonomousJobs(st, env, now);
+      rendered = preparedRender.prepared;
+    } catch { /* render fallido: se reintenta en el siguiente cron */ }
     const due = await store.dueJobs(st, now, "autonomous");
-    if (gate === "active" && due.length === 0) {
+    if (gate === "active" && due.length === 0 && rendered === 0) {
       note = "Sin contenido autónomo listo para esta ventana (pipeline de render pendiente)";
     }
     for (const candidate of due) {
@@ -192,8 +200,8 @@ export async function runAutoPublish(
   }
 
   await recordLastCron(st, { scheduledTime: now, processed, at: now, note });
-  if (!inline) console.log(JSON.stringify({ component: "autopublish", gate, processed, reconciled, prepared, scheduledTime: new Date(now).toISOString() }));
-  return { enabled: true, gate, processed, reconciled, prepared, note };
+  if (!inline) console.log(JSON.stringify({ component: "autopublish", gate, processed, reconciled, prepared, rendered, scheduledTime: new Date(now).toISOString() }));
+  return { enabled: true, gate, processed, reconciled, prepared, rendered, note };
 }
 
 async function processJob(st: OwnerStore, env: AutoPublishEnv, candidate: AutoPublishJobRecord, now: number, dryRun: boolean): Promise<void> {

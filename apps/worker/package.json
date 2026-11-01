@@ -2,7 +2,7 @@
   "name": "lindev-office-worker",
   "version": "0.1.0",
   "private": true,
-  "description": "Worker privado de LinDev Office: API + assets est\u00e1ticos de apps/web + Cron de AutoPublish. USD 0, sin suscripciones activadas.",
+  "description": "Worker privado de LinDev Office: API + assets estáticos de apps/web + Cron de AutoPublish. USD 0, sin suscripciones activadas.",
   "scripts": {
     "dev": "wrangler dev",
     "dev:assets": "pnpm --dir ../web build && wrangler dev",
@@ -27,6 +27,8 @@
     "wrangler": "^4.156.0"
   },
   "dependencies": {
-    "@office/shared": "workspace:*"
+    "@office/shared": "workspace:*",
+    "@resvg/resvg-wasm": "^2.6.2",
+    "jpeg-js": "^0.4.4"
   }
 }
