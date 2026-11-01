@@ -32,6 +32,18 @@ function parseRowData<Record_>(row: RawRow): { record: Record_; source: string }
   return { record, source: row.source === "backup" ? "backup" : "api" };
 }
 
+/** Origen del trabajo: manual (panel), test (prueba explícita), autonomous (pipeline 24/7). */
+export type JobOrigin = "manual" | "test" | "autonomous";
+
+export interface StructuredError {
+  stage?: string;
+  httpStatus?: number;
+  metaCode?: number;
+  metaSubcode?: number;
+  type?: string;
+  transport?: boolean;
+}
+
 interface AutoPublishJobRecord {
   id: string;
   platform: "instagram" | "facebook";
@@ -48,6 +60,14 @@ interface AutoPublishJobRecord {
   scheduledAt: string;
   status: "pending" | "processing" | "needs_review" | "published" | "failed" | "skipped" | "cancelled";
   metaPostId?: string;
+  /** Confirmación real vía Graph API (GET del nodo del medio publicado). */
+  permalink?: string;
+  publishedAt?: string;
+  origin: JobOrigin;
+  /** Clave de idempotencia del pipeline autónomo (p. ej. fecha Bogotá), sin job repetido. */
+  originRef?: string;
+  /** Error estructurado: etapa, HTTP, código/ subcode Meta, tipo, transporte. */
+  errorDetails?: StructuredError;
   errorMessage?: string;
   retryCount: number;
   maxRetries: number;
@@ -223,6 +243,9 @@ export async function getAutoPublishJob(store: OwnerStore, id: string): Promise<
   return parseRowData<AutoPublishJobRecord>({ data: String(row.data), source: String(row.source) });
 }
 
+const jobOriginOf = (value: unknown): JobOrigin =>
+  value === "test" || value === "autonomous" ? value : "manual";
+
 export async function createAutoPublishJob(store: OwnerStore, input: AutoPublishJobRecord): Promise<void> {
   const existing = await store.db
     .prepare("SELECT id FROM auto_publish_jobs WHERE owner_id = ? AND dedupe_key = ?")
@@ -236,8 +259,8 @@ export async function createAutoPublishJob(store: OwnerStore, input: AutoPublish
   }
   try { await store.db
     .prepare(
-      `INSERT INTO auto_publish_jobs (id, owner_id, platform, content_type, content_id, design_id, scheduled_at, status, meta_post_id, error_message, retry_count, max_retries, dedupe_key, created_at, updated_at, source, data)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO auto_publish_jobs (id, owner_id, platform, content_type, content_id, design_id, scheduled_at, status, meta_post_id, error_message, retry_count, max_retries, dedupe_key, origin, origin_ref, created_at, updated_at, source, data)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       input.id,
@@ -253,6 +276,8 @@ export async function createAutoPublishJob(store: OwnerStore, input: AutoPublish
       input.retryCount ?? 0,
       input.maxRetries ?? 3,
       input.dedupeKey,
+      jobOriginOf(input.origin),
+      input.originRef ?? null,
       input.createdAt ?? nowMs(store),
       input.updatedAt ?? nowMs(store),
       "api",
@@ -320,9 +345,9 @@ export async function transitionJob(store: OwnerStore, record: AutoPublishJobRec
   const stamp = crypto.randomUUID();
   const updated = { ...record, updatedAt: nowMs(store), transitionId: stamp };
   const results = await store.db.batch([
-    store.db.prepare(`UPDATE auto_publish_jobs SET status = ?, meta_post_id = ?, error_message = ?, retry_count = ?, next_attempt_at = ?, updated_at = ?, data = ?
+    store.db.prepare(`UPDATE auto_publish_jobs SET status = ?, meta_post_id = ?, permalink = ?, published_at = ?, error_message = ?, retry_count = ?, next_attempt_at = ?, updated_at = ?, data = ?
       WHERE owner_id = ? AND id = ? AND status = ? AND (? IS NULL OR claim_token = ?)`)
-      .bind(updated.status, updated.metaPostId ?? null, updated.errorMessage ?? null, updated.retryCount, updated.nextAttemptAt ?? null, updated.updatedAt,
+      .bind(updated.status, updated.metaPostId ?? null, updated.permalink ?? null, updated.publishedAt ?? null, updated.errorMessage ?? null, updated.retryCount, updated.nextAttemptAt ?? null, updated.updatedAt,
         JSON.stringify(updated), store.ownerId, updated.id, expected, claim ?? null, claim ?? null),
     store.db.prepare(`INSERT INTO auto_publish_events(owner_id, job_id, created_at, status, detail)
       SELECT owner_id, id, ?, status, ? FROM auto_publish_jobs WHERE owner_id = ? AND id = ? AND json_extract(data, '$.transitionId') = ?`)
@@ -342,12 +367,33 @@ export async function claimJob(store: OwnerStore, id: string, now: number): Prom
   return found ? { job: found.record, claim } : null;
 }
 
-export async function dueJobs(store: OwnerStore, now: number): Promise<AutoPublishJobRecord[]> {
+/**
+ * Cron autónomo: SOLO trabajos origin='autonomous'. Los trabajos manuales y de
+ * prueba (incluidos los históricos pendientes) nunca se ejecutan aquí.
+ */
+export async function dueJobs(store: OwnerStore, now: number, origin: JobOrigin = "autonomous"): Promise<AutoPublishJobRecord[]> {
   const iso = new Date(now).toISOString();
   const rows = await store.db.prepare(`SELECT data FROM auto_publish_jobs WHERE owner_id = ? AND status = 'pending'
-    AND scheduled_at <= ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY scheduled_at, created_at LIMIT 1`)
-    .bind(store.ownerId, iso, iso).all<{ data: string }>();
+    AND origin = ? AND scheduled_at <= ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY scheduled_at, created_at LIMIT 1`)
+    .bind(store.ownerId, origin, iso, iso).all<{ data: string }>();
   return rows.results.map(row => JSON.parse(row.data));
+}
+
+/** Publicados que aún carecen de confirmación Graph (permalink/publishedAt). */
+export async function publishedAwaitingConfirmation(store: OwnerStore, limit = 3): Promise<AutoPublishJobRecord[]> {
+  const rows = await store.db.prepare(`SELECT data FROM auto_publish_jobs WHERE owner_id = ? AND status = 'published'
+    AND meta_post_id IS NOT NULL AND (permalink IS NULL OR published_at IS NULL) ORDER BY updated_at ASC LIMIT ?`)
+    .bind(store.ownerId, limit).all<{ data: string }>();
+  return rows.results.map(row => JSON.parse(row.data));
+}
+
+/** Idempotencia del pipeline: el trabajo de un origin_ref debe existir exactamente una vez. */
+export async function jobByOriginRef(store: OwnerStore, originRef: string): Promise<AutoPublishJobRecord | null> {
+  const row = await store.db
+    .prepare("SELECT data FROM auto_publish_jobs WHERE owner_id = ? AND origin_ref = ? ORDER BY created_at LIMIT 1")
+    .bind(store.ownerId, originRef)
+    .first<{ data: string }>();
+  return row ? JSON.parse(row.data) : null;
 }
 
 export async function recoverInterruptedJobs(store: OwnerStore, now: number): Promise<void> {

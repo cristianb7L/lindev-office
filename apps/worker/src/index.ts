@@ -44,7 +44,7 @@ import type { DeepSeekEnv } from "./ai/deepseek";
 import { runAutoPublish } from "./autopublish/runner";
 import { serveMedia } from "./autopublish/media";
 import type { AutoPublishEnv } from "./autopublish/types";
-import { handleAutopublishApi } from "./autopublish/routes";
+import { handleAutopublishApi, handleAutopublishIngest } from "./autopublish/routes";
 import { readJsonBody, safeApi } from "./http";
 
 /** D1 binding (Fase 2). En pruebas locales es el stub de node:sqlite. */
@@ -483,6 +483,11 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/autopublish-media/")) return serveMedia(request, env);
+    // Pipeline autónomo (GitHub Action): HMAC propio, propietario implícito; vive
+    // fuera del gate de sesión, igual que los media por capability.
+    if (url.pathname === "/api/autopublish-ingest" || url.pathname === "/api/autopublish-ingest/") {
+      return safeApi(async () => handleAutopublishIngest(request, env));
+    }
 
     // 1) Diagnóstico público mínimo, sin datos.
     if (url.pathname === "/api/health") {
@@ -491,8 +496,8 @@ export default {
         service: "lindev-office-worker",
         phase: env.DB ? "2-d1" : "1b-github-oauth",
         auth: "github-oauth-pkce",
-        publishCron: "jobs due 17:00 UTC (12:00 Bogotá); triggers disabled in repository",
-        autopublish: env.AUTOPUBLISH_ENABLED === "true" ? "enabled" : "disabled",
+        publishCron: "cron daily 17:00 UTC (12:00 Bogotá); runtime mode in D1 (paused by default)",
+        autopublish: env.AUTOPUBLISH_ENABLED === "false" ? "kill-switch" : "runtime-controlled",
         dataBound: Boolean(env.DB),
       });
     }

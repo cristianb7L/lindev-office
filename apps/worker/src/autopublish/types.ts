@@ -12,6 +12,8 @@ export interface AutoPublishEnv {
   AUTOPUBLISH_ENABLED?: string;
   /** Existing public Worker origin, never inferred from an incoming Host. */
   AUTOPUBLISH_PUBLIC_ORIGIN?: string;
+  /** Secreto compartido del pipeline de render autónomo (secrets de GitHub Action). */
+  AUTOPUBLISH_INGEST_SECRET?: string;
 }
 export const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
 export type WeeklySchedule = Record<typeof DAYS[number], ContentType[]>;

@@ -578,7 +578,7 @@ test("approved Marketing + Creative Engine content is snapshotted, and later edi
   await marketing.updateDesign({ ...st, now: () => NOW + 1000 }, design.id, { ...design, status: "Borrador" });
   const mock = mockGraph();
   try {
-    await runAutoPublish({ ...env, AUTOPUBLISH_ENABLED: "true" }, Date.parse(`${date}T17:00:00Z`), id);
+    await runAutoPublish({ ...env, AUTOPUBLISH_ENABLED: "true" }, Date.parse(`${date}T17:00:00Z`), { onlyJobId: id });
     assert.equal((await jobs.getAutoPublishJob(st, id))!.record.status, "failed"); assert.equal(mock.calls.length, 0);
     assert.equal((await marketing.getContent(st, content.id)).record.caption, content.caption);
     assert.equal((await marketing.getDesign(st, design.id)).record.status, "Borrador");

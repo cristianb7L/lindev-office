@@ -200,8 +200,23 @@ function diagnosticFromError(error: unknown): { errorName?: string; causeName?: 
  */
 async function metaFetch(stage: string, url: string, init: RequestInit): Promise<Response | undefined> {
   let response: Response | undefined;
+  const isRead = (init.method ?? "GET") === "GET";
   try { response = await fetch(url, { ...init, signal: exchangeTimeoutSignal(), redirect: "manual" }); }
-  catch (error) { logMetaDiagnostics({ stage, detail: "transport_error", ...diagnosticFromError(error) }); return undefined; }
+  catch (error) {
+    logMetaDiagnostics({ stage, detail: "transport_error", ...diagnosticFromError(error) });
+    // Self-heal: si el runtime rechaza una opción del init (o falla la
+    // configuración de la solicitud), reintenta UNA vez solo con lo mínimo.
+    // Solo lecturas (GET): un POST puede haberse comprometido en Meta; su
+    // reenvío automático reintroduciría la doble publicación.
+    if (!isRead) return undefined;
+    try {
+      response = await fetch(url);
+      logMetaDiagnostics({ stage: `${stage}_minimal`, detail: "minimal_fetch_recovered" });
+    } catch (minimalError) {
+      logMetaDiagnostics({ stage: `${stage}_minimal`, detail: "transport_error", ...diagnosticFromError(minimalError) });
+      return undefined;
+    }
+  }
   if (response && response.status >= 300 && response.status < 400) {
     logMetaDiagnostics({ stage, detail: "redirect_rejected", httpStatus: response.status });
     return undefined;
@@ -398,6 +413,26 @@ export async function validateMetaToken({ accessToken, appId, appSecret }: { acc
 }
 export interface MetaTokenValidation {
   ok: boolean; valid?: boolean; scopes?: string[]; expiresAt?: number; dataAccessExpiresAt?: number; error?: string;
+}
+
+export interface MetaConfirmation { permalink: string; timestamp: string }
+/**
+ * Confirmación de solo lectura del medio publicado: permalink + timestamp.
+ * Se usa tras un commit exitoso y en la conciliación del cron. GET puro:
+ * nunca repite el POST de publicación.
+ */
+export async function confirmMetaPublication(accessToken: string, mediaId: string): Promise<MetaConfirmation | null> {
+  try {
+    const data = await graph(`${mediaId}?${new URLSearchParams({ fields: "permalink,timestamp" })}`, accessToken, undefined, false, "published_probe");
+    const permalink = typeof data?.permalink === "string" && data.permalink.startsWith("https://") ? data.permalink : undefined;
+    const timestamp = typeof data?.timestamp === "string" && !Number.isNaN(Date.parse(data.timestamp)) ? new Date(Date.parse(data.timestamp)).toISOString() : undefined;
+    if (!permalink && !timestamp) { logMetaDiagnostics({ stage: "published_probe", detail: "incomplete_response" }); return null; }
+    return { permalink: permalink ?? "", timestamp: timestamp ?? "" };
+  } catch (error) {
+    const code = (error as { code?: unknown })?.code;
+    logMetaDiagnostics({ stage: "published_probe", detail: "probe_failed", metaErrorCode: typeof code === "number" ? code : undefined });
+    return null;
+  }
 }
 
 /** Each checkpoint is durably stored BEFORE the irreversible publish request. */

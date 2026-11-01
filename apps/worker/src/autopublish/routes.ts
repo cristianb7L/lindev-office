@@ -6,12 +6,22 @@ import * as marketing from "../db/store";
 import { buildMetaAuthorizeUrl, exchangeMetaCodeForToken, fetchMetaAccounts, fetchMetaPermissions, validateMetaToken, encryptToken, decryptToken, requiredScopes, logMetaDiagnostics, type MetaPage } from "../meta/connector";
 import { DEFAULT_SCHEDULE, DAYS, bogotaNoon, supportedFormat, type AutoPublishEnv, type Platform, type ContentType, type WeeklySchedule } from "./types";
 import { saveMedia, mediaUrls, publicOrigin, sha256 } from "./media";
-import { runAutoPublish } from "./runner";
+import { runAutoPublish, runtimeState, setRuntimeMode, type RuntimeMode } from "./runner";
+import * as editorial from "./editorial";
 
 const fail = (message: string): never => { throw new StoreError("validation", message); };
 const platformOf = (value: unknown): Platform => value === "instagram" || value === "facebook" ? value : fail("Plataforma inválida");
 const formatOf = (value: unknown): ContentType => ["post", "carousel", "reel", "historia"].includes(String(value)) ? value as ContentType : fail("Formato inválido");
 const stringOf = (value: unknown, name: string): string => typeof value === "string" && value.trim() ? value.trim() : fail(`${name} requerido`);
+/** Autenticación HMAC del pipeline autónomo (Action ← secreto del Worker). */
+async function ingestAuthorized(request: Request, env: AutoPublishEnv): Promise<boolean> {
+  const provided = request.headers.get("x-lindev-ingest") ?? "";
+  const secret = (env as { AUTOPUBLISH_INGEST_SECRET?: string }).AUTOPUBLISH_INGEST_SECRET ?? "";
+  if (!secret || !provided) return false;
+  const { safeEqual } = await import("../session");
+  const shaHex = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return safeEqual(await shaHex(secret), await shaHex(provided));
+}
 async function bodyOf(request: Request): Promise<Record<string, unknown>> {
   const body = await readJsonBody(request, 1_250_000);
   if (!body || typeof body !== "object" || Array.isArray(body)) fail("Se requiere un objeto JSON");
@@ -42,7 +52,38 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
   const st: OwnerStore = { db: env.DB, ownerId: session.id };
   const [resource, id, action, extra] = url.pathname.split("/").filter(Boolean).slice(3);
   if (extra) return json(404, { ok: false, error: "ruta no encontrada" });
-  if (resource === "status" && request.method === "GET") return json(200, { ok: true, enabled: env.AUTOPUBLISH_ENABLED === "true", timezone: "America/Bogota", time: "12:00", formats: { instagram: ["post", "carousel", "historia"], facebook: ["post", "carousel"] }, configured: !!(env.META_APP_ID && env.META_APP_SECRET && env.META_ENCRYPTION_SECRET && env.AUTOPUBLISH_PUBLIC_ORIGIN), unifiedLogin: !!env.META_LOGIN_CONFIG_ID });
+  if (resource === "status" && request.method === "GET") {
+    const runtime = await runtimeState(st);
+    return json(200, { ok: true, enabled: runtime.mode === "active" && env.AUTOPUBLISH_ENABLED !== "false", mode: runtime.mode, killSwitch: env.AUTOPUBLISH_ENABLED === "false", timezone: "America/Bogota", time: "12:00", formats: { instagram: ["post", "carousel", "historia"], facebook: ["post", "carousel"] }, configured: !!(env.META_APP_ID && env.META_APP_SECRET && env.META_ENCRYPTION_SECRET && env.AUTOPUBLISH_PUBLIC_ORIGIN), unifiedLogin: !!env.META_LOGIN_CONFIG_ID, ingestConfigured: !!(env as { AUTOPUBLISH_INGEST_SECRET?: string }).AUTOPUBLISH_INGEST_SECRET });
+  }
+  // ── Modo del cron: activar / pausar / dry-run desde el panel (persistente) ──
+  if (resource === "runtime" && !id) {
+    if (request.method === "GET") {
+      const state = await runtimeState(st);
+      return json(200, { ok: true, ...state, killSwitch: env.AUTOPUBLISH_ENABLED === "false", configured: !!(env.DB && env.OWNER_GITHUB_ID && env.META_ENCRYPTION_SECRET) });
+    }
+    if (request.method === "POST") {
+      const body = await bodyOf(request);
+      const mode = body.mode;
+      if (mode !== "active" && mode !== "paused" && mode !== "dry_run") fail("mode debe ser active | paused | dry_run");
+      const state = await setRuntimeMode(st, mode as RuntimeMode);
+      return json(200, { ok: true, ...state });
+    }
+  }
+  // ── Panel de planificación (Fase 3): qué fechas están listas / pendientes ──
+  if (resource === "planning" && !id && request.method === "GET") {
+    const overview = await editorial.planningOverview(st);
+    const pending = await editorial.listPendingDesigns(st);
+    return json(200, { ok: true, ...overview, pendingPrepare: pending.map(p => ({ date: p.date, format: p.format })), carouselEnabled: editorial.DEFAULT_AUTONOMOUS_CONFIG.carouselEnabled });
+  }
+  if (resource === "planning" && id === "regenerate" && request.method === "POST") {
+    const body = await bodyOf(request);
+    await editorial.regeneratePendingDesign(st, stringOf(body.date, "date"));
+    return json(200, { ok: true, regenerated: true });
+  }
+  // ── Pipeline de render autónomo (Action GitHub) — sin sesión, con HMAC ──
+  // La Action no tiene sesión del propietario: entra por handleAutopublishIngest
+  // (index.ts la deriva aquí antes del gate de sesión).
   if (resource === "media" && !id && request.method === "POST") {
     const body = await bodyOf(request);
     return json(201, { ok: true, media: await saveMedia(st, body.base64) });
@@ -234,24 +275,95 @@ export async function handleAutopublishApi(request: Request, url: URL, session: 
     }
   }
   if (resource === "publish-now" && !id && request.method === "POST") {
-    if (env.AUTOPUBLISH_ENABLED !== "true") return json(409, { ok: false, error: "Publicación real deshabilitada" });
     const body = await bodyOf(request);
     const jobId = stringOf(body.jobId, "jobId");
-    const job = (await store.getAutoPublishJob(st, jobId))?.record;
-    if (!job || job.status !== "pending") fail("Selecciona un trabajo pendiente");
-    if (Date.parse(job!.scheduledAt) > Date.now()) fail("Aún no llegó la fecha programada");
-    await runAutoPublish(env, Date.now(), jobId);
+    const result = await runAutoPublish(env, Date.now(), { onlyJobId: jobId });
+    if (!result.enabled) return json(409, { ok: false, error: "La automatización está deshabilitada (AUTOPUBLISH_ENABLED=false)" });
+    if (result.processed !== 1) return json(409, { ok: false, error: result.note ?? `La automatización está en modo ${result.gate}` });
     return json(200, { ok: true, job: (await store.getAutoPublishJob(st, jobId))?.record });
   }
   if (resource === "publish-test-now" && !id && request.method === "POST") {
     const body = await bodyOf(request);
     const jobId = stringOf(body.jobId, "jobId");
-    const job = (await store.getAutoPublishJob(st, jobId))?.record;
-    if (!job || job.status !== "pending") fail("Selecciona un trabajo pendiente");
-    await runAutoPublish(env, Date.now(), jobId, true);
+    const result = await runAutoPublish(env, Date.now(), { onlyJobId: jobId, force: true });
+    if (!result.enabled) return json(409, { ok: false, error: "La automatización está deshabilitada (AUTOPUBLISH_ENABLED=false)" });
+    if (result.processed !== 1) return json(409, { ok: false, error: result.note ?? "Trabajo no encontrado" });
     return json(200, { ok: true, job: (await store.getAutoPublishJob(st, jobId))?.record });
   }
   return json(404, { ok: false, error: "ruta autopublish no encontrada" });
+}
+
+/** Ingest del pipeline autónomo: HMAC-only, propietario implícito (OWNER_GITHUB_ID). */
+export async function handleAutopublishIngest(request: Request, env: AutoPublishEnv): Promise<Response> {
+  if (!env.DB || !env.OWNER_GITHUB_ID) return json(503, { ok: false, error: "base de datos no configurada" });
+  const st: OwnerStore = { db: env.DB, ownerId: env.OWNER_GITHUB_ID.trim() };
+  if (!(await ingestAuthorized(request, env))) return json(401, { ok: false, error: "secreto de ingest ausente o incorrecto" });
+  if (request.method === "GET") {
+    const pending = await editorial.listPendingDesigns(st);
+    return json(200, { ok: true, pending: pending.map(p => ({
+      date: p.date, format: p.format, contentId: p.contentId, designId: p.designId, caption: p.caption, title: p.title, design: p.design,
+      requirements: p.format === "carousel" ? "JPEG 1080x1350 por diapositiva (2-10), máx 900 KB" : "JPEG 1080x1350, máx 900 KB",
+    })) });
+  }
+  if (request.method !== "POST") return json(405, { ok: false, error: "método no permitido" });
+  return handleIngestResult(request, st, env);
+}
+
+async function handleIngestResult(request: Request, st: OwnerStore, env: AutoPublishEnv): Promise<Response> {
+  const text = await request.text();
+  if (text.length > 16_000_000) return json(413, { ok: false, error: "cuerpo demasiado grande" });
+  let body: Record<string, unknown>;
+  try { body = JSON.parse(text) as Record<string, unknown>; } catch { return json(400, { ok: false, error: "JSON inválido" }); }
+  const date = stringOf(body.date, "date");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(400, { ok: false, error: "fecha inválida: usa YYYY-MM-DD" });
+  const images = (Array.isArray(body.imagesBase64) ? body.imagesBase64 : body.imageBase64 !== undefined ? [body.imageBase64] : [])
+    .filter((value): value is string => typeof value === "string");
+  if (images.length === 0) return json(400, { ok: false, error: "imagesBase64 requerido" });
+  // Idempotencia por fecha: un refresco del pipeline no debe duplicar el trabajo.
+  const existing = await store.jobByOriginRef(st, date);
+  if (existing) return json(200, { ok: true, jobId: existing.id, alreadyScheduled: true });
+  const pending = (await editorial.listPendingDesigns(st)).find(p => p.date === date);
+  if (!pending) return json(409, { ok: false, error: "No existe un borrador pendiente para esa fecha (ya renderizado, regenerado o fuera de ventana)" });
+  const expectedCount = pending.format === "carousel" ? 5 : 1;
+  if (pending.format === "carousel" ? (images.length < 2 || images.length > 10) : images.length !== 1) {
+    return json(400, { ok: false, error: `Cantidad inválida de JPEG para ${pending.format}` });
+  }
+  void expectedCount;
+  const platform: Platform = "instagram";
+  const connections = await store.listMetaConnections(st);
+  const connection = connections.find(c => c.platform === platform && c.connected);
+  if (!connection) return json(409, { ok: false, error: "Instagram no está conectado" });
+  const mediaIds: string[] = [];
+  for (const imageBase64 of images) {
+    const media = await saveMedia(st, imageBase64);
+    mediaIds.push(media.id);
+  }
+  await mediaUrls(st, mediaIds, env, false);
+  // Aprueba contenido + diseño exactamente como Marketing Studio, ahora con
+  // render verificado (dimensiones/estructura validadas en saveMedia).
+  const nowTs = Date.now();
+  const contentRecord = (await marketing.getContent(st, pending.contentId)).record;
+  const designRecord = (await marketing.getDesign(st, pending.designId)).record;
+  await marketing.updateContent(st, pending.contentId, { ...contentRecord, status: "Aprobado", updatedAt: nowTs });
+  await marketing.updateDesign(st, pending.designId, { ...designRecord, status: "Aprobado", updatedAt: nowTs });
+  const scheduledAt = bogotaNoon(date);
+  const identity = [pending.contentId];
+  const dedupeKey = await sha256(JSON.stringify([platform, connection.id, pending.format, identity, scheduledAt]));
+  const jobId = `job_${crypto.randomUUID()}`;
+  try {
+    await store.createAutoPublishJob(st, {
+      id: jobId, platform, contentType: pending.format, connectionId: connection.id,
+      contentId: pending.contentId, designId: pending.designId, contentUpdatedAt: nowTs, designUpdatedAt: nowTs,
+      caption: pending.caption, mediaIds, scheduledAt, status: "pending", retryCount: 0, maxRetries: 3,
+      dedupeKey, origin: "autonomous", originRef: date, createdAt: nowTs, updatedAt: nowTs,
+    });
+  } catch (error) {
+    if (error instanceof StoreError && error.kind === "duplicate") {
+      return json(200, { ok: true, jobId: (await store.jobByOriginRef(st, date))?.id ?? jobId, alreadyScheduled: true });
+    }
+    throw error;
+  }
+  return json(201, { ok: true, jobId });
 }
 
 async function createJob(body: Record<string, unknown>, st: OwnerStore, env: AutoPublishEnv): Promise<Response> {
@@ -297,8 +409,9 @@ async function createJob(body: Record<string, unknown>, st: OwnerStore, env: Aut
   const identity = contentId ? [contentId] : [caption, mediaIds];
   const dedupeKey = await sha256(JSON.stringify([platform, connectionId, contentType, identity, scheduledAt]));
   const now = Date.now();
+  const origin = body.origin === "test" ? "test" as const : "manual" as const;
   const id = `job_${crypto.randomUUID()}`;
   await store.createAutoPublishJob(st, { id, platform, contentType, connectionId, contentId, designId, contentUpdatedAt, designUpdatedAt,
-    caption, mediaIds, scheduledAt, status: "pending", retryCount: 0, maxRetries: 3, dedupeKey, createdAt: now, updatedAt: now });
-  return json(201, { ok: true, id, dedupeKey });
+    caption, mediaIds, scheduledAt, status: "pending", retryCount: 0, maxRetries: 3, dedupeKey, origin, createdAt: now, updatedAt: now });
+  return json(201, { ok: true, id, dedupeKey, origin });
 }

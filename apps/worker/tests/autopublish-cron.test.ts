@@ -1,7 +1,7 @@
 /** Tests exercise the production runner + connector, with only HTTP transport mocked. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runAutoPublish } from "../src/autopublish/runner";
+import { runAutoPublish, setRuntimeMode } from "../src/autopublish/runner";
 import * as store from "../src/db/autopublish-store";
 import { fixture, mockGraph, NOW } from "./autopublish-helpers";
 import { bogotaDate, bogotaNoon } from "../src/autopublish/types";
@@ -15,6 +15,7 @@ test("Bogotá noon and midnight across year boundaries are independent of Mac ti
 test("disabled cron/manual gate makes zero network calls", async () => {
   const { env, st } = await fixture(); const mock = mockGraph();
   try {
+    await setRuntimeMode(st, "paused", NOW);
     assert.equal((await runAutoPublish({ ...env, AUTOPUBLISH_ENABLED: undefined }, NOW)).processed, 0);
     assert.equal(mock.calls.length, 0); assert.equal((await store.getAutoPublishJob(st, "job"))?.record.status, "pending");
   } finally { mock.restore(); }
@@ -33,7 +34,9 @@ test("actual scheduled handler publishes only at/after 12 Bogotá and concurrent
     assert.deepEqual(mock.calls[1].body.attached_media, [{ media_fbid: "photo-1" }]);
     assert.equal(mock.calls[1].body.message, "Texto completo de prueba");
     assert.ok((await store.jobEvents(st, "job")).length >= 3);
-    await runAutoPublish(env, NOW + 600000); assert.equal(mock.calls.length, 2);
+    // El probe de confirmación Graph (GET) forma parte de la publicación; el
+    // segundo cron concilia 0 (permalink ya registrado) y no repite POST.
+    await runAutoPublish(env, NOW + 600000); assert.equal(mock.calls.length, 3);
   } finally { mock.restore(); }
 });
 test("transient rejection backs off and preserves unpublished photo ID", async () => {
