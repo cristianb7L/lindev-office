@@ -15,6 +15,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { Resvg, initWasm } from "@resvg/resvg-wasm";
 import { encode as encodeJpeg } from "jpeg-js";
 
@@ -24,6 +25,42 @@ const HEIGHT = 1350;
 const AVAILABLE_FORMATS = new Set(["post", "carousel"]);
 const DEFAULT_QUALITY = 85;
 const MAX_JPEG_KB = 900;
+const INGEST_NONCE_TTL_SECONDS = 300;
+
+function sha256Hex(input) {
+  return crypto.createHash("sha256").update(input).digest("hex");
+}
+function hmacSha256Hex(secret, message) {
+  return crypto.createHmac("sha256", secret).update(message).digest("hex");
+}
+
+/** Firma la petición de ingest vinculando método, ruta, timestamp, nonce y cuerpo.
+ * Ventana de validez corta (±5 min) y nonce de un solo uso en el Worker. */
+function signIngest(secret, method, pathname, bodyText) {
+  const ts = Math.floor(Date.now() / 1000);
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const bodyHash = sha256Hex(bodyText);
+  const canonical = `${method.toUpperCase()}\n${pathname}\n${ts}\n${nonce}\n${bodyHash}`;
+  const sig = hmacSha256Hex(secret, canonical);
+  return {
+    headers: {
+      "x-lindev-ingest-ts": String(ts),
+      "x-lindev-ingest-nonce": nonce,
+      "x-lindev-ingest-sig": sig,
+    },
+    ts,
+  };
+}
+
+async function signedFetch(ingestUrl, secret, method, pathname, bodyText = "", extraHeaders = {}) {
+  const { headers: authHeaders } = signIngest(secret, method, pathname, bodyText);
+  const res = await fetch(`${ingestUrl.replace(/\/$/, "")}${pathname}`, {
+    method,
+    headers: { ...authHeaders, ...extraHeaders },
+    body: bodyText || undefined,
+  });
+  return res;
+}
 
 function sanitizeNoHashtags(text, trim = true) {
   const clean = String(text).replace(/#[\p{L}\p{N}_]+/gu, "").replace(/#+/g, "");
@@ -172,9 +209,7 @@ async function main() {
   const [mont, jet] = await loadWasmAndFonts();
 
   // Obtener diseños pendientes del Worker (D1 + motor editorial, sin render).
-  const listRes = await fetch(`${ingestUrl.replace(/\/$/, "")}/api/autopublish-ingest`, {
-    headers: { "x-lindev-ingest": ingestSecret },
-  });
+  const listRes = await signedFetch(ingestUrl, ingestSecret, "GET", "/api/autopublish-ingest");
   if (!listRes.ok) {
     console.error(`GET /api/autopublish-ingest falló: ${listRes.status} ${await listRes.text()}`);
     process.exit(1);
@@ -196,13 +231,9 @@ async function main() {
       console.log(`Renderizado ${date} slide ${s + 1}/${count} (${Math.round(Buffer.from(b64, "base64").length / 1024)} KB)`);
     }
 
-    const postRes = await fetch(`${ingestUrl.replace(/\/$/, "")}/api/autopublish-ingest`, {
-      method: "POST",
-      headers: {
-        "x-lindev-ingest": ingestSecret,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ date, imagesBase64, caption }),
+    const postBody = JSON.stringify({ date, imagesBase64, caption });
+    const postRes = await signedFetch(ingestUrl, ingestSecret, "POST", "/api/autopublish-ingest", postBody, {
+      "content-type": "application/json",
     });
     const body = await postRes.json();
     if (postRes.ok) {

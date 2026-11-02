@@ -1,5 +1,6 @@
 /** Authenticated owner routes; index.ts supplies session, CSRF and safeApi. */
 import { json, readJsonBody } from "../http";
+import { safeEqual } from "../session";
 import { StoreError, type OwnerStore } from "../db/types";
 import * as store from "../db/autopublish-store";
 import * as marketing from "../db/store";
@@ -13,14 +14,65 @@ const fail = (message: string): never => { throw new StoreError("validation", me
 const platformOf = (value: unknown): Platform => value === "instagram" || value === "facebook" ? value : fail("Plataforma inválida");
 const formatOf = (value: unknown): ContentType => ["post", "carousel", "reel", "historia"].includes(String(value)) ? value as ContentType : fail("Formato inválido");
 const stringOf = (value: unknown, name: string): string => typeof value === "string" && value.trim() ? value.trim() : fail(`${name} requerido`);
-/** Autenticación HMAC del pipeline autónomo (Action ← secreto del Worker). */
+/** Nonces de ingest usados en la ventana de validez (anti-replay en memoria). */
+const INGEST_NONCE_TTL_SECONDS = 300;
+const ingestNonceStore = new Map<string, { usedAt: number }>();
+function ingestNonceCleanup(): void {
+  const now = Date.now();
+  for (const [nonce, entry] of ingestNonceStore.entries()) {
+    if (now - entry.usedAt > INGEST_NONCE_TTL_SECONDS * 1000) ingestNonceStore.delete(nonce);
+  }
+}
+
+ingestNonceCleanup();
+
+
+async function sha256Hex(input: string | Uint8Array): Promise<string> {
+  const data = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  const hash = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function hmacSha256Hex(secret: string, message: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+  return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Autenticación HMAC del pipeline autónomo (Action ↔ Worker).
+ *
+ * Corrige la afirmación previa del informe: el esquema anterior solo
+ * comparaba SHA-256(secreto) contra el valor enviado, sin timestamp ni
+ * nonce, por lo que era vulnerable a replay. Este esquema firma método,
+ * ruta, timestamp, nonce y cuerpo, con ventana de validez corta (±5 min)
+ * y detección de nonce reutilizado.
+ *
+ * Cabeceras: x-lindev-ingest-ts, x-lindev-ingest-nonce, x-lindev-ingest-sig
+ */
 async function ingestAuthorized(request: Request, env: AutoPublishEnv): Promise<boolean> {
-  const provided = request.headers.get("x-lindev-ingest") ?? "";
   const secret = (env as { AUTOPUBLISH_INGEST_SECRET?: string }).AUTOPUBLISH_INGEST_SECRET ?? "";
-  if (!secret || !provided) return false;
-  const { safeEqual } = await import("../session");
-  const shaHex = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))).map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return safeEqual(await shaHex(secret), await shaHex(provided));
+  if (!secret) return false;
+  const tsHeader = request.headers.get("x-lindev-ingest-ts");
+  const nonce = request.headers.get("x-lindev-ingest-nonce");
+  const sig = request.headers.get("x-lindev-ingest-sig");
+  if (!tsHeader || !nonce || !sig) return false;
+  const ts = Number(tsHeader);
+  if (!Number.isFinite(ts)) return false;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - ts) > INGEST_NONCE_TTL_SECONDS) return false;
+  // Anti-replay: el nonce no debe haberse usado dentro de la ventana.
+setInterval(ingestNonceCleanup, INGEST_NONCE_TTL_SECONDS * 1000);
+ingestNonceCleanup();
+  if (ingestNonceStore.has(nonce)) return false;
+  // Cuerpo: leer del clone para no consumir el stream original.
+  const bodyText = await request.clone().text();
+  const bodyHash = await sha256Hex(bodyText);
+  const url = new URL(request.url);
+  const canonical = `${request.method.toUpperCase()}\n${url.pathname}\n${ts}\n${nonce}\n${bodyHash}`;
+  const expected = await hmacSha256Hex(secret, canonical);
+  if (!safeEqual(expected, sig)) return false;
+  ingestNonceStore.set(nonce, { usedAt: nowSec * 1000 });
+  return true;
 }
 async function bodyOf(request: Request): Promise<Record<string, unknown>> {
   const body = await readJsonBody(request, 1_250_000);
