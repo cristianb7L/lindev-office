@@ -27,3 +27,4 @@ apps/worker/.wrangler/
 apps/worker/.dev.vars
 CONVENTIONS.md
 .codex-agent
+.kilo/
