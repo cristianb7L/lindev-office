@@ -8,7 +8,6 @@ import { DEFAULT_SCHEDULE, DAYS, bogotaNoon, supportedFormat, type AutoPublishEn
 import { saveMedia, mediaUrls, publicOrigin, sha256 } from "./media";
 import { runAutoPublish, runtimeState, setRuntimeMode, type RuntimeMode } from "./runner";
 import * as editorial from "./editorial";
-import { renderCreativeJpeg, type RenderableDesign } from "./render";
 
 const fail = (message: string): never => { throw new StoreError("validation", message); };
 const platformOf = (value: unknown): Platform => value === "instagram" || value === "facebook" ? value : fail("Plataforma inválida");
@@ -324,17 +323,11 @@ async function handleIngestResult(request: Request, st: OwnerStore, env: AutoPub
   if (existing) return json(200, { ok: true, jobId: existing.id, alreadyScheduled: true });
   const pending = (await editorial.listPendingDesigns(st)).find(p => p.date === date);
   if (!pending) return json(409, { ok: false, error: "No existe un borrador pendiente para esa fecha (ya renderizado, regenerado o fuera de ventana)" });
-  const design = pending.design as RenderableDesign;
   let imagesBase64 = images;
   if (imagesBase64.length === 0) {
-    // Fase 3: render autónomo. El Worker genera el JPEG desde el diseño en D1,
-    // sin navegador y sin que una Action externa deba suministrar la imagen.
-    const count = design.content?.slides?.length ?? (pending.format === "carousel" ? 5 : 1);
-    imagesBase64 = [];
-    for (let s = 0; s < count; s++) {
-      const rendered = await renderCreativeJpeg(design, { slide: s });
-      imagesBase64.push(Buffer.from(rendered.bytes).toString("base64"));
-    }
+    // El Worker nunca renderiza (superaría el límite de CPU del plan Free).
+    // La Action de GitHub debe renderizar y subir el JPEG con esta misma petición.
+    return json(400, { ok: false, error: "JPEG requerido: renderiza el diseño en GitHub Actions y súbelo con imagesBase64" });
   }
   if (pending.format === "carousel" ? (imagesBase64.length < 2 || imagesBase64.length > 10) : imagesBase64.length !== 1) {
     return json(400, { ok: false, error: `Cantidad inválida de JPEG para ${pending.format}` });
@@ -384,26 +377,6 @@ async function scheduleFromRender(
     throw error;
   }
   return { jobId };
-}
-
-/** Fase 3: renderiza borradores pendientes cuyo turno ya llegó y los deja listos como trabajos. */
-export async function prepareAutonomousJobs(st: OwnerStore, env: AutoPublishEnv, now: number): Promise<{ prepared: number }> {
-  const pending = await editorial.listPendingDesigns(st);
-  let prepared = 0;
-  for (const p of pending) {
-    const dueAt = new Date(bogotaNoon(p.date)).getTime();
-    if (dueAt > now) continue;
-    const design = p.design as RenderableDesign;
-    const count = design.content?.slides?.length ?? (p.format === "carousel" ? 5 : 1);
-    const imagesBase64: string[] = [];
-    for (let s = 0; s < count; s++) {
-      const rendered = await renderCreativeJpeg(design, { slide: s });
-      imagesBase64.push(Buffer.from(rendered.bytes).toString("base64"));
-    }
-    const result = await scheduleFromRender(st, env, p, imagesBase64);
-    if (result) prepared++;
-  }
-  return { prepared };
 }
 
 async function createJob(body: Record<string, unknown>, st: OwnerStore, env: AutoPublishEnv): Promise<Response> {

@@ -1,0 +1,10 @@
+{
+  "name": "lindev-autopublish-prepare",
+  "private": true,
+  "description": "Pre-renderiza JPEG de Instagram para LinDev Office (GitHub Actions Free, USD 0). No publica: solo prepara y transfiere al Worker mediante ingest HMAC.",
+  "type": "module",
+  "dependencies": {
+    "@resvg/resvg-wasm": "^2.6.2",
+    "jpeg-js": "^0.4.4"
+  }
+}

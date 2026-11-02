@@ -1,0 +1,28 @@
+name: Autopublish Prepare
+
+on:
+  schedule:
+    # 16:00 UTC = 11:00 Bogotá. Prepara el JPEG antes de que el Worker
+    # publique a las 17:00 UTC (12:00 Bogotá) mediante cron trigger.
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Instalar dependencias de render (resvg-wasm + jpeg-js)
+        run: npm ci
+        working-directory: scripts/autopublish-prepare
+
+      - name: Renderizar JPEG y preparar trabajos en Cloudflare
+        env:
+          INGEST_URL: ${{ vars.INGEST_URL }}
+          INGEST_SECRET: ${{ secrets.AUTOPUBLISH_INGEST_SECRET }}
+        run: node prepare.mjs
