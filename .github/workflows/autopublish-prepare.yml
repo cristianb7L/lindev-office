@@ -26,4 +26,5 @@ jobs:
         env:
           INGEST_URL: ${{ vars.INGEST_URL }}
           INGEST_SECRET: ${{ secrets.AUTOPUBLISH_INGEST_SECRET }}
+        working-directory: scripts/autopublish-prepare
         run: node prepare.mjs
